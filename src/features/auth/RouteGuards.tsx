@@ -2,6 +2,7 @@ import { Navigate, Outlet, useLocation, useSearchParams } from 'react-router-dom
 import { AlertCircle } from 'lucide-react';
 import { useAuth } from './useAuth';
 import { useWorkspace } from '@/features/workspace/useWorkspace';
+import { WorkspaceRealtimeProvider } from '@/features/split-bill/WorkspaceRealtimeProvider';
 import { getSafeRedirectPath } from '@/utils/navigation';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -138,5 +139,9 @@ export function WorkspaceReadyRoute() {
     return <Navigate to="/invite-partner" replace />;
   }
 
-  return <Outlet context={workspace} />;
+  return (
+    <WorkspaceRealtimeProvider spaceId={workspace.space.id}>
+      <Outlet context={workspace} />
+    </WorkspaceRealtimeProvider>
+  );
 }

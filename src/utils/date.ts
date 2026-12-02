@@ -12,6 +12,25 @@ export function getTodayJakartaDate(): string {
 }
 
 /**
+ * Returns the current year-month (YYYY-MM) in Asia/Jakarta timezone.
+ */
+export function getCurrentJakartaYearMonth(referenceDate: Date = new Date()): string {
+  return formatInTimeZone(referenceDate, ASIA_JAKARTA_TZ, 'yyyy-MM');
+}
+
+/**
+ * Formats a YYYY-MM string as an Indonesian month & year label (e.g. "Desember 2026").
+ */
+export function formatJakartaYearMonth(yearMonth: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(yearMonth.trim());
+  if (!match) return yearMonth;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const localMonthDate = new Date(year, month - 1, 1);
+  return format(localMonthDate, 'MMMM yyyy', { locale: idLocale });
+}
+
+/**
  * Formats a YYYY-MM-DD database DATE string as a pure local calendar date
  * without UTC-to-local day-shift bugs.
  */

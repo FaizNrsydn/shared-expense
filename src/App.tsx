@@ -22,6 +22,8 @@ import { ExpensesPage } from '@/features/expenses/ExpensesPage';
 import { NewExpensePage } from '@/features/expenses/NewExpensePage';
 import { ExpenseDetailPage } from '@/features/expenses/ExpenseDetailPage';
 import { EditExpensePage } from '@/features/expenses/EditExpensePage';
+import { DashboardPage } from '@/features/split-bill/DashboardPage';
+import { SplitBillPage } from '@/features/split-bill/SplitBillPage';
 import { SettingsPage } from '@/features/settings/SettingsPage';
 
 export function App() {
@@ -65,28 +67,12 @@ export function App() {
 
                 {/* Active 2-member workspace routes */}
                 <Route element={<WorkspaceReadyRoute />}>
-                  <Route
-                    path="/dashboard"
-                    element={
-                      <Phase1DashboardPlaceholder
-                        pageTitle="Dashboard"
-                        phaseHint="Ringkasan Net Balance akan aktif pada Fase 3."
-                      />
-                    }
-                  />
+                  <Route path="/dashboard" element={<DashboardPage />} />
                   <Route path="/expenses" element={<ExpensesPage />} />
                   <Route path="/expenses/new" element={<NewExpensePage />} />
                   <Route path="/expenses/:id" element={<ExpenseDetailPage />} />
                   <Route path="/expenses/:id/edit" element={<EditExpensePage />} />
-                  <Route
-                    path="/split-bill"
-                    element={
-                      <Phase1DashboardPlaceholder
-                        pageTitle="Split Bill"
-                        phaseHint="Rincian Net Balance & kompensasi pembayaran akan aktif pada Fase 3."
-                      />
-                    }
-                  />
+                  <Route path="/split-bill" element={<SplitBillPage />} />
                   <Route
                     path="/settlements"
                     element={

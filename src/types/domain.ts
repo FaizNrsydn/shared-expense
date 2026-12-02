@@ -82,6 +82,13 @@ export interface UpdateExpenseInput {
 
 export type BalanceDirectionStatus = 'creditor' | 'debtor' | 'settled';
 export type BalanceSummaryStatus = 'YOU_OWE' | 'YOU_ARE_OWED' | 'ALL_SET';
+export type RealtimeConnectionStatus =
+  | 'IDLE'
+  | 'CONNECTING'
+  | 'SUBSCRIBED'
+  | 'CHANNEL_ERROR'
+  | 'TIMED_OUT'
+  | 'CLOSED';
 
 export interface WorkspaceMemberBalance {
   user_id: string;
