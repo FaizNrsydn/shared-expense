@@ -17,7 +17,6 @@ import { ResetPasswordPage } from '@/features/auth/ResetPasswordPage';
 import { WorkspaceOnboardingPage } from '@/features/workspace/WorkspaceOnboardingPage';
 import { InvitationPendingPage } from '@/features/workspace/InvitationPendingPage';
 import { AcceptInvitePage } from '@/features/workspace/AcceptInvitePage';
-import { Phase1DashboardPlaceholder } from '@/features/workspace/Phase1DashboardPlaceholder';
 import { ExpensesPage } from '@/features/expenses/ExpensesPage';
 import { NewExpensePage } from '@/features/expenses/NewExpensePage';
 import { ExpenseDetailPage } from '@/features/expenses/ExpenseDetailPage';
@@ -25,6 +24,7 @@ import { EditExpensePage } from '@/features/expenses/EditExpensePage';
 import { DashboardPage } from '@/features/split-bill/DashboardPage';
 import { SplitBillPage } from '@/features/split-bill/SplitBillPage';
 import { SettlementsPage } from '@/features/settlements/SettlementsPage';
+import { ReportsPage } from '@/features/reports/ReportsPage';
 import { SettingsPage } from '@/features/settings/SettingsPage';
 
 export function App() {
@@ -75,15 +75,7 @@ export function App() {
                   <Route path="/expenses/:id/edit" element={<EditExpensePage />} />
                   <Route path="/split-bill" element={<SplitBillPage />} />
                   <Route path="/settlements" element={<SettlementsPage />} />
-                  <Route
-                    path="/reports"
-                    element={
-                      <Phase1DashboardPlaceholder
-                        pageTitle="Reports"
-                        phaseHint="Laporan keuangan bulanan akan aktif pada Fase 5."
-                      />
-                    }
-                  />
+                  <Route path="/reports" element={<ReportsPage />} />
                   <Route path="/settings" element={<SettingsPage />} />
                 </Route>
               </Route>

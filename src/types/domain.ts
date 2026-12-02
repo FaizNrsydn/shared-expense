@@ -3,6 +3,7 @@ import type {
   ExpenseRow,
   ExpenseShareRow,
   MemberRole,
+  SettlementStatus,
   SharedSpaceRow,
   SplitMode,
 } from './database';
@@ -141,4 +142,79 @@ export interface CreateSettlementInput {
 export interface ReverseSettlementInput {
   settlement_id: string;
   reason: string;
+}
+
+export type MonthlyReportTrendPeriod = 6 | 12;
+
+export interface MonthlyExpenseOverview {
+  year: number;
+  month: number;
+  yearMonth: string;
+  totalExpense: number;
+  transactionCount: number;
+  previousTotalExpense: number;
+  previousTransactionCount: number;
+  amountChange: number;
+  percentageChange: number | null;
+}
+
+export interface MonthlyCategoryBreakdownItem {
+  categoryId: string;
+  categoryName: string;
+  categoryIcon: string;
+  totalAmount: number;
+  transactionCount: number;
+  percentage: number;
+}
+
+export interface MonthlyMemberSpendingItem {
+  userId: string;
+  displayName: string;
+  role: MemberRole;
+  totalPaid: number;
+  paidCount: number;
+  totalShare: number;
+  contributionPercentage: number;
+}
+
+export interface MonthlyTrendItem {
+  yearMonth: string;
+  label: string;
+  totalExpense: number;
+  transactionCount: number;
+  amountChangeFromPrev: number | null;
+  percentageChangeFromPrev: number | null;
+}
+
+export interface MonthlySettlementSummary {
+  activeTotal: number;
+  activeCount: number;
+  reversedTotal: number;
+  reversedCount: number;
+  periodEndActiveTotal: number;
+  periodEndActiveCount: number;
+}
+
+export interface MonthlySettlementHistoryItem {
+  id: string;
+  fromUserId: string;
+  fromDisplayName: string;
+  toUserId: string;
+  toDisplayName: string;
+  amount: number;
+  settledAt: string;
+  note: string | null;
+  status: SettlementStatus;
+  reversedAt: string | null;
+  reversedBy: string | null;
+  reversalReason: string | null;
+}
+
+export interface MonthlyReportData {
+  overview: MonthlyExpenseOverview;
+  categories: MonthlyCategoryBreakdownItem[];
+  members: MonthlyMemberSpendingItem[];
+  trend: MonthlyTrendItem[];
+  settlementSummary: MonthlySettlementSummary;
+  settlements: MonthlySettlementHistoryItem[];
 }
