@@ -24,6 +24,7 @@ import { ExpenseDetailPage } from '@/features/expenses/ExpenseDetailPage';
 import { EditExpensePage } from '@/features/expenses/EditExpensePage';
 import { DashboardPage } from '@/features/split-bill/DashboardPage';
 import { SplitBillPage } from '@/features/split-bill/SplitBillPage';
+import { SettlementsPage } from '@/features/settlements/SettlementsPage';
 import { SettingsPage } from '@/features/settings/SettingsPage';
 
 export function App() {
@@ -73,15 +74,7 @@ export function App() {
                   <Route path="/expenses/:id" element={<ExpenseDetailPage />} />
                   <Route path="/expenses/:id/edit" element={<EditExpensePage />} />
                   <Route path="/split-bill" element={<SplitBillPage />} />
-                  <Route
-                    path="/settlements"
-                    element={
-                      <Phase1DashboardPlaceholder
-                        pageTitle="Settlement"
-                        phaseHint="Partial & full settlement serta reversal akan aktif pada Fase 4."
-                      />
-                    }
-                  />
+                  <Route path="/settlements" element={<SettlementsPage />} />
                   <Route
                     path="/reports"
                     element={

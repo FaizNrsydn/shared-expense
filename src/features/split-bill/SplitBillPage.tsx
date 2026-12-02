@@ -553,28 +553,34 @@ export function SplitBillPage() {
           ) : null}
         </section>
 
-        {/* Phase 4 Settlement Placeholder */}
+        {/* Settlement Action Card */}
         <section aria-label="Informasi Settlement">
-          <Card className="p-5 flex items-start gap-3 border-[#263241]">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1B2632] text-[#929EAD] border border-[#263241]">
-              <Clock className="h-4 w-4" />
-            </div>
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-semibold text-[#F3F6FA]">
-                  Pelunasan Utang (Settlement Management)
-                </h3>
-                <Badge variant="neutral">
-                  <Scale className="h-3 w-3 mr-1" />
-                  Fase 4
-                </Badge>
+          <Card className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-[#263241]">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#22C58B]/15 text-[#22C58B] border border-[#22C58B]/30">
+                <Clock className="h-4 w-4" />
               </div>
-              <p className="text-xs text-[#929EAD]">
-                Fitur pencatatan pelunasan sebagian (partial), pelunasan penuh
-                (full settlement), serta pembatalan (reversal) akan tersedia pada
-                tahap berikutnya.
-              </p>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-[#F3F6FA]">
+                    Pelunasan Utang (Settlement Management)
+                  </h3>
+                  <Badge variant="green">
+                    <Scale className="h-3 w-3 mr-1" />
+                    Aktif
+                  </Badge>
+                </div>
+                <p className="text-xs text-[#929EAD]">
+                  Catat pelunasan sebagian (partial), pelunasan penuh (full settlement), atau lihat riwayat pelunasan pada halaman Settlements.
+                </p>
+              </div>
             </div>
+            <Link to="/settlements" className="shrink-0">
+              <Button variant="secondary" size="sm">
+                <span>Kelola Settlement</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Button>
+            </Link>
           </Card>
         </section>
       </div>

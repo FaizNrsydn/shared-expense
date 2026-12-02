@@ -127,3 +127,18 @@ export interface ExpenseContributionItem {
   effectOnCurrentUser: number;
   runningExpenseBalance: number;
 }
+
+export interface CreateSettlementInput {
+  space_id: string;
+  from_user_id: string;
+  to_user_id: string;
+  amount: number;
+  client_request_id: string;
+  settled_at?: string | null;
+  note?: string | null;
+}
+
+export interface ReverseSettlementInput {
+  settlement_id: string;
+  reason: string;
+}

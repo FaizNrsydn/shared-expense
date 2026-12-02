@@ -22,9 +22,8 @@ const BASE_RECONNECT_DELAY_MS = 2_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 
 /**
- * Phase 3 subscribes only to `public.expenses` because `0006_net_balance_rpc.sql`
- * registers `public.expenses` in `supabase_realtime`.
- * `public.settlements` is kept disabled until Phase 4 adds it to the publication.
+ * Phase 4 subscribes to both `public.expenses` (0006) and `public.settlements` (0007)
+ * using filtered INSERT and UPDATE listeners aligned with REPLICA IDENTITY DEFAULT.
  */
 export const WORKSPACE_REALTIME_TABLES = {
   expenses: {
@@ -33,7 +32,7 @@ export const WORKSPACE_REALTIME_TABLES = {
   },
   settlements: {
     table: 'settlements',
-    enabled: false,
+    enabled: true,
   },
 } as const;
 
@@ -210,6 +209,14 @@ export function WorkspaceRealtimeProvider({
         );
       }
 
+      if (pending.expenses || pending.settlements) {
+        tasks.push(
+          queryClient.invalidateQueries({
+            queryKey: ['reports'],
+          }),
+        );
+      }
+
       if (tasks.length > 0) {
         void Promise.all(tasks);
       }
@@ -238,6 +245,15 @@ export function WorkspaceRealtimeProvider({
         }),
         queryClient.invalidateQueries({
           queryKey: ['expense'],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['settlements', targetSpaceId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['active-settlement-count', targetSpaceId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['reports'],
         }),
       ]);
     },
@@ -358,26 +374,29 @@ export function WorkspaceRealtimeProvider({
       }
     }
 
-    // Phase 4 extension point: attach `settlements` listener only once enabled
-    // and added to `supabase_realtime` publication.
+    // REPLICA IDENTITY DEFAULT on public.settlements: settlements are never hard-deleted;
+    // creation (INSERT) and reversal (UPDATE status/reversed_*) always preserve space_id.
     if (WORKSPACE_REALTIME_TABLES.settlements.enabled) {
-      channel.on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: WORKSPACE_REALTIME_TABLES.settlements.table,
-          filter: `space_id=eq.${normalizedSpaceId}`,
-        },
-        (payload) => {
-          queueTableInvalidation(
-            'settlements',
-            normalizedSpaceId,
-            generation,
-            payload as RealtimePostgresChangesPayload<Record<string, unknown>>,
-          );
-        },
-      );
+      const settlementEvents = ['INSERT', 'UPDATE'] as const;
+      for (const event of settlementEvents) {
+        channel.on(
+          'postgres_changes',
+          {
+            event,
+            schema: 'public',
+            table: WORKSPACE_REALTIME_TABLES.settlements.table,
+            filter: `space_id=eq.${normalizedSpaceId}`,
+          },
+          (payload) => {
+            queueTableInvalidation(
+              'settlements',
+              normalizedSpaceId,
+              generation,
+              payload as RealtimePostgresChangesPayload<Record<string, unknown>>,
+            );
+          },
+        );
+      }
     }
 
     channel.subscribe((rawStatus) => {

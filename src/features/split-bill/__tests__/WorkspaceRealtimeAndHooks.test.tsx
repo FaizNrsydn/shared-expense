@@ -230,8 +230,8 @@ describe('Phase 3 Stage 3B — WorkspaceRealtimeProvider & useNetBalance', () =>
     vi.useRealTimers();
   });
 
-  it('subscribes to public.expenses filtered by active space_id without activating settlements', () => {
-    expect(WORKSPACE_REALTIME_TABLES.settlements.enabled).toBe(false);
+  it('subscribes to public.expenses and public.settlements (INSERT & UPDATE) filtered by active space_id', () => {
+    expect(WORKSPACE_REALTIME_TABLES.settlements.enabled).toBe(true);
 
     const client = createTestQueryClient();
     const authValue = createAuthValue(USER_A);
@@ -262,7 +262,7 @@ describe('Phase 3 Stage 3B — WorkspaceRealtimeProvider & useNetBalance', () =>
     expect(channelRegistry).toHaveLength(1);
 
     const record = channelRegistry[0];
-    expect(record.onFilters).toHaveLength(2);
+    expect(record.onFilters).toHaveLength(4);
     expect(record.onFilters.map((f) => f.filterConfig)).toEqual([
       {
         event: 'INSERT',
@@ -276,15 +276,24 @@ describe('Phase 3 Stage 3B — WorkspaceRealtimeProvider & useNetBalance', () =>
         table: 'expenses',
         filter: `space_id=eq.${SPACE_A}`,
       },
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'settlements',
+        filter: `space_id=eq.${SPACE_A}`,
+      },
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'settlements',
+        filter: `space_id=eq.${SPACE_A}`,
+      },
     ]);
 
-    // Must not subscribe to wildcard '*', DELETE, or settlements in Phase 3B
+    // Must not subscribe to wildcard '*' or DELETE
     expect(
       record.onFilters.some(
-        (f) =>
-          f.filterConfig.event === '*' ||
-          f.filterConfig.event === 'DELETE' ||
-          f.filterConfig.table === 'settlements',
+        (f) => f.filterConfig.event === '*' || f.filterConfig.event === 'DELETE',
       ),
     ).toBe(false);
 
@@ -860,5 +869,89 @@ describe('Phase 3 Stage 3B — WorkspaceRealtimeProvider & useNetBalance', () =>
       await vi.advanceTimersByTimeAsync(30_000);
     });
     expect(mockFetchWorkspaceBalance).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates settlements, active-settlement-count, net-balance, and reports on settlements INSERT/UPDATE and ignores foreign space_id', async () => {
+    vi.useFakeTimers();
+
+    const client = createTestQueryClient();
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries');
+    const authValue = createAuthValue(USER_A);
+
+    render(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={authValue}>
+          <WorkspaceRealtimeProvider spaceId={SPACE_A} debounceMs={100}>
+            <div />
+          </WorkspaceRealtimeProvider>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    const record = channelRegistry[0];
+    const settleInsert = record.onFilters.find(
+      (f) =>
+        f.filterConfig.table === 'settlements' &&
+        f.filterConfig.event === 'INSERT',
+    );
+    const settleUpdate = record.onFilters.find(
+      (f) =>
+        f.filterConfig.table === 'settlements' &&
+        f.filterConfig.event === 'UPDATE',
+    );
+    expect(settleInsert).toBeDefined();
+    expect(settleUpdate).toBeDefined();
+
+    // Foreign space event must be ignored
+    act(() => {
+      record.subscribeCallbacks[0]('SUBSCRIBED');
+      settleInsert?.handler({
+        eventType: 'INSERT',
+        schema: 'public',
+        table: 'settlements',
+        new: { id: 's-foreign', space_id: SPACE_B },
+        old: {},
+      });
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    // Active space INSERT + UPDATE triggers full workspace invalidation
+    act(() => {
+      settleInsert?.handler({
+        eventType: 'INSERT',
+        schema: 'public',
+        table: 'settlements',
+        new: { id: 's-1', space_id: SPACE_A, status: 'active' },
+        old: {},
+      });
+      settleUpdate?.handler({
+        eventType: 'UPDATE',
+        schema: 'public',
+        table: 'settlements',
+        new: { id: 's-1', space_id: SPACE_A, status: 'reversed' },
+        old: { id: 's-1', space_id: SPACE_A, status: 'active' },
+      });
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(110);
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['settlements', SPACE_A],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['active-settlement-count', SPACE_A],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['net-balance', SPACE_A],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['reports'],
+    });
   });
 });
