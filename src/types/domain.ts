@@ -1,0 +1,122 @@
+import type {
+  CategoryRow,
+  ExpenseRow,
+  ExpenseShareRow,
+  MemberRole,
+  SharedSpaceRow,
+  SplitMode,
+} from './database';
+
+export interface WorkspaceMember {
+  id: string;
+  space_id: string;
+  user_id: string;
+  role: MemberRole;
+  joined_at: string;
+  display_name: string;
+}
+
+export interface WorkspaceContextData {
+  space: SharedSpaceRow;
+  members: WorkspaceMember[];
+  currentUserMember: WorkspaceMember;
+  partnerMember: WorkspaceMember | null;
+  isReady: boolean;
+}
+
+export type InvitationPreviewStatus =
+  | 'valid'
+  | 'expired'
+  | 'used'
+  | 'workspace_full'
+  | 'invalid';
+
+export interface InvitationPreview {
+  status: InvitationPreviewStatus;
+  space_name: string | null;
+  owner_display_name: string | null;
+  expires_at: string | null;
+  requires_email_match: boolean;
+}
+
+export interface CreatedInvitation {
+  invitation_id: string;
+  raw_token: string;
+  expires_at: string;
+  invited_email: string | null;
+}
+
+export interface ExpenseWithDetails extends ExpenseRow {
+  category: CategoryRow | null;
+  shares: ExpenseShareRow[];
+}
+
+export interface ExpenseSharePayload {
+  user_id: string;
+  share_amount: number;
+}
+
+export interface CreateExpenseInput {
+  space_id: string;
+  title: string;
+  total_amount: number;
+  expense_date: string;
+  category_id: string;
+  paid_by_user_id: string;
+  split_mode: SplitMode;
+  note?: string | null;
+  shares?: ExpenseSharePayload[] | null;
+}
+
+export interface UpdateExpenseInput {
+  expense_id: string;
+  title: string;
+  total_amount: number;
+  expense_date: string;
+  category_id: string;
+  paid_by_user_id: string;
+  split_mode: SplitMode;
+  note?: string | null;
+  shares?: ExpenseSharePayload[] | null;
+}
+
+export type BalanceDirectionStatus = 'creditor' | 'debtor' | 'settled';
+export type BalanceSummaryStatus = 'YOU_OWE' | 'YOU_ARE_OWED' | 'ALL_SET';
+
+export interface WorkspaceMemberBalance {
+  user_id: string;
+  display_name: string;
+  role: MemberRole;
+  total_paid: number;
+  total_shares: number;
+  settlements_sent: number;
+  settlements_received: number;
+  net_balance: number;
+  balance_status: BalanceDirectionStatus;
+}
+
+export interface BalanceSummary {
+  status: BalanceSummaryStatus;
+  amount: number;
+  currentUserBalance: number;
+  partnerBalance: number;
+  headline: string;
+  description: string;
+}
+
+export interface ExpenseContributionItem {
+  expenseId: string;
+  title: string;
+  expenseDate: string;
+  createdAt: string;
+  totalAmount: number;
+  splitMode: SplitMode;
+  categoryName: string;
+  categoryIcon: string;
+  paidByUserId: string;
+  paidByName: string;
+  shareOwner: number;
+  shareMember: number;
+  effectOnCurrentUser: number;
+  runningExpenseBalance: number;
+}
