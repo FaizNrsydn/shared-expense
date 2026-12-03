@@ -23,7 +23,7 @@ export function validateCustomShares(
   if (!Number.isSafeInteger(shareSecond) || shareSecond < 0) {
     return 'Bagian anggota kedua tidak boleh negatif dan harus bilangan bulat.';
   }
-  if (shareFirst + shareSecond !== totalAmount) {
+  if (BigInt(shareFirst) + BigInt(shareSecond) !== BigInt(totalAmount)) {
     return 'Total bagian kedua anggota harus sama persis dengan nominal pengeluaran.';
   }
   return null;

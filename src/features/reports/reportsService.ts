@@ -374,7 +374,7 @@ export function validateMonthlyReportResponse(
     );
   }
 
-  // Members (exact 2 members, owner + member, sum(totalPaid) === totalExpense)
+  // Members (exact 2 members, distinct user_id, valid roles, sum(totalPaid) === totalExpense)
   if (!Array.isArray(rawData.members) || rawData.members.length !== 2) {
     throw new ReportsServiceError(
       'Laporan pengeluaran anggota harus memuat tepat 2 anggota.',
@@ -426,20 +426,19 @@ export function validateMonthlyReportResponse(
     );
   }
 
-  const ownerMember = parsedMembers.find((m) => m.role === 'owner');
-  const partnerMember = parsedMembers.find((m) => m.role === 'member');
-  if (!ownerMember || !partnerMember) {
-    throw new ReportsServiceError(
-      'Data anggota laporan harus memuat satu owner dan satu member.',
-      'INVALID_RESPONSE',
-    );
-  }
+  const orderedMembers: [
+    MonthlyMemberSpendingItem,
+    MonthlyMemberSpendingItem,
+  ] =
+    parsedMembers[0].role === 'member' && parsedMembers[1].role === 'owner'
+      ? [parsedMembers[1], parsedMembers[0]]
+      : [parsedMembers[0], parsedMembers[1]];
 
   let memberPaidSum: number;
   try {
     memberPaidSum = safeAdd(
-      ownerMember.totalPaid,
-      partnerMember.totalPaid,
+      orderedMembers[0].totalPaid,
+      orderedMembers[1].totalPaid,
       'member paid sum',
     );
   } catch {
@@ -456,7 +455,7 @@ export function validateMonthlyReportResponse(
     );
   }
 
-  const members: MonthlyMemberSpendingItem[] = [ownerMember, partnerMember];
+  const members: MonthlyMemberSpendingItem[] = orderedMembers;
 
   // Trend
   if (

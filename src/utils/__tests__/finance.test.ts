@@ -916,26 +916,74 @@ describe('TypeScript Financial Engine (finance.ts)', () => {
     expect(Object.is(parseSafeBigIntAmount(-0n), 0)).toBe(true);
   });
 
-  it('Hardening — Workspace Integrity: rejects duplicate user_id, two owners, and two members', () => {
+  it('Hardening — Workspace Integrity: accepts owner/member, owner/owner, member/member and rejects duplicate user_id, invalid role, 1 member, or >2 members', () => {
     expect(() =>
       calculateNetBalance([USER_A, USER_A], [], []),
     ).toThrow(/distinct member user IDs/i);
 
     expect(() =>
       calculateNetBalance(
-        [USER_A, { ...USER_B, role: 'owner' }],
+        [{ ...USER_A, role: 'admin' as unknown as 'owner' }, USER_B],
         [],
         [],
       ),
-    ).toThrow(/exactly one owner and one member/i);
+    ).toThrow(/Invalid workspace member role/i);
+
+    expect(() => calculateNetBalance([USER_A], [], [])).toThrow(
+      /exactly 2 members/i,
+    );
 
     expect(() =>
       calculateNetBalance(
-        [{ ...USER_A, role: 'member' }, USER_B],
+        [USER_A, USER_B, { ...USER_B, user_id: '00000000-0000-4000-8000-000000000003' }],
         [],
         [],
       ),
-    ).toThrow(/exactly one owner and one member/i);
+    ).toThrow(/exactly 2 members/i);
+
+    const twoOwners = calculateNetBalance(
+      [
+        { ...USER_A, role: 'owner', joined_at: '2026-12-01T00:00:00Z' },
+        { ...USER_B, role: 'owner', joined_at: '2026-12-02T00:00:00Z' },
+      ],
+      [
+        {
+          id: 'exp-two-owners',
+          total_amount: 100000,
+          paid_by_user_id: USER_A.user_id,
+          deleted_at: null,
+          shares: calculateExpenseShares(100000, 'equal', ORDERED_IDS),
+        },
+      ],
+      [],
+    );
+    expect(twoOwners[0].user_id).toBe(USER_A.user_id);
+    expect(twoOwners[0].net_balance).toBe(50000);
+    expect(twoOwners[1].user_id).toBe(USER_B.user_id);
+    expect(twoOwners[1].net_balance).toBe(-50000);
+    assertZeroSumInvariant(twoOwners);
+
+    const twoMembers = calculateNetBalance(
+      [
+        { ...USER_A, role: 'member', joined_at: '2026-12-01T00:00:00Z' },
+        { ...USER_B, role: 'member', joined_at: '2026-12-02T00:00:00Z' },
+      ],
+      [
+        {
+          id: 'exp-two-members',
+          total_amount: 80000,
+          paid_by_user_id: USER_B.user_id,
+          deleted_at: null,
+          shares: calculateExpenseShares(80000, 'equal', ORDERED_IDS),
+        },
+      ],
+      [],
+    );
+    expect(twoMembers[0].user_id).toBe(USER_A.user_id);
+    expect(twoMembers[0].net_balance).toBe(-40000);
+    expect(twoMembers[1].user_id).toBe(USER_B.user_id);
+    expect(twoMembers[1].net_balance).toBe(40000);
+    assertZeroSumInvariant(twoMembers);
   });
 
   it('Hardening — Accumulation Overflow: rejects overflow on total_paid, total_shares, settlements_sent, settlements_received, and runningExpenseBalance', () => {

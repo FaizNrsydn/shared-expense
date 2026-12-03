@@ -1,5 +1,6 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useContext, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AuthContext } from '@/features/auth/AuthProvider';
 import {
   NET_BALANCE_FALLBACK_POLL_INTERVAL_MS,
   getNetBalanceQueryKey,
@@ -11,6 +12,13 @@ import type {
   ReverseSettlementInput,
 } from '@/types/domain';
 import {
+  clearPendingSettlementRecord,
+  normalizeAuthOrSpaceId,
+  readPendingSettlementRecord,
+  writePendingSettlementRecord,
+  type PendingSettlementRecord,
+} from './pendingSettlementStorage';
+import {
   SettlementServiceError,
   type CreateSettlementValidationOptions,
   createSettlement,
@@ -18,91 +26,32 @@ import {
   reverseSettlement,
 } from './settlementService';
 
-const PENDING_SETTLEMENT_STORAGE_PREFIX = 'shared-expense:pending-settlement:';
-
-interface PendingSettlementRecord {
-  actionSignature: string;
-  clientRequestId: string;
-  hadUncertainFailure: boolean;
-}
-
-function normalizeSpaceId(spaceId: string | undefined | null): string | null {
-  return typeof spaceId === 'string' && spaceId.trim().length > 0
-    ? spaceId.trim()
-    : null;
-}
-
-function getPendingStorageKey(spaceId: string): string {
-  return `${PENDING_SETTLEMENT_STORAGE_PREFIX}${spaceId}`;
-}
-
-function readPendingRecord(spaceId: string): PendingSettlementRecord | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.sessionStorage.getItem(getPendingStorageKey(spaceId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as unknown;
-    if (
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      typeof (parsed as PendingSettlementRecord).actionSignature === 'string' &&
-      typeof (parsed as PendingSettlementRecord).clientRequestId === 'string' &&
-      (parsed as PendingSettlementRecord).clientRequestId.trim().length > 0
-    ) {
-      return {
-        actionSignature: (parsed as PendingSettlementRecord).actionSignature,
-        clientRequestId: (parsed as PendingSettlementRecord).clientRequestId,
-        hadUncertainFailure: Boolean(
-          (parsed as PendingSettlementRecord).hadUncertainFailure,
-        ),
-      };
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function writePendingRecord(
-  spaceId: string,
-  record: PendingSettlementRecord,
-): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.sessionStorage.setItem(
-      getPendingStorageKey(spaceId),
-      JSON.stringify(record),
-    );
-  } catch {
-    // Ignore storage quota / private mode restrictions safely.
-  }
-}
-
-function clearPendingRecord(spaceId: string): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.sessionStorage.removeItem(getPendingStorageKey(spaceId));
-  } catch {
-    // Ignore storage restrictions safely.
-  }
-}
-
 export function getSettlementsQueryKey(spaceId: string | undefined | null) {
-  return ['settlements', normalizeSpaceId(spaceId)] as const;
+  return ['settlements', normalizeAuthOrSpaceId(spaceId)] as const;
 }
 
 export function getActiveSettlementCountQueryKey(
   spaceId: string | undefined | null,
 ) {
-  return ['active-settlement-count', normalizeSpaceId(spaceId)] as const;
+  return ['active-settlement-count', normalizeAuthOrSpaceId(spaceId)] as const;
 }
 
 /**
  * Fetches full settlement history (`active` and `reversed`) scoped to `spaceId`,
- * and reconciles any persisted pending `client_request_id` against server rows.
+ * and reconciles any persisted pending `client_request_id` for `(userId, spaceId)`
+ * against server rows.
  */
-export function useSettlements(spaceId: string | undefined | null) {
-  const normalizedSpaceId = normalizeSpaceId(spaceId);
+export function useSettlements(
+  spaceId: string | undefined | null,
+  userId?: string | null,
+) {
+  const auth = useContext(AuthContext);
+  const normalizedSpaceId = normalizeAuthOrSpaceId(spaceId);
+  const normalizedUserId =
+    userId !== undefined
+      ? normalizeAuthOrSpaceId(userId)
+      : normalizeAuthOrSpaceId(auth?.user?.id);
+
   const { isRealtimeManaged, isRealtimeConnected } =
     useWorkspaceRealtimeStatus();
 
@@ -113,12 +62,17 @@ export function useSettlements(spaceId: string | undefined | null) {
     queryKey: getSettlementsQueryKey(normalizedSpaceId),
     queryFn: async () => {
       const rows = await fetchSettlements(normalizedSpaceId!);
-      const pending = readPendingRecord(normalizedSpaceId!);
-      if (
-        pending &&
-        rows.some((row) => row.client_request_id === pending.clientRequestId)
-      ) {
-        clearPendingRecord(normalizedSpaceId!);
+      if (normalizedUserId) {
+        const pending = readPendingSettlementRecord(
+          normalizedUserId,
+          normalizedSpaceId!,
+        );
+        if (
+          pending &&
+          rows.some((row) => row.client_request_id === pending.clientRequestId)
+        ) {
+          clearPendingSettlementRecord(normalizedUserId, normalizedSpaceId!);
+        }
       }
       return rows;
     },
@@ -136,6 +90,11 @@ export type CreateSettlementMutationVariables = Omit<
   space_id?: string;
   client_request_id?: string;
 };
+
+export interface CreateSettlementHookOptions
+  extends CreateSettlementValidationOptions {
+  userId?: string | null;
+}
 
 function buildPaymentActionSignature(
   targetSpaceId: string,
@@ -155,15 +114,21 @@ const UNCERTAIN_FAILURE_CODES = new Set(['NETWORK_ERROR', 'RPC_ERROR']);
 
 /**
  * Creates a partial or full settlement with durable client-side `client_request_id`
- * retention across retries, remounts, and refreshes, plus server reconciliation so
- * retry detection does not depend solely on React Query cache.
+ * retention scoped per `(userId, spaceId)` across retries, remounts, and refreshes,
+ * plus server reconciliation so retry detection never depends solely on React Query cache.
  */
 export function useCreateSettlement(
   spaceId: string | undefined | null,
-  validationOptions?: CreateSettlementValidationOptions,
+  validationOptions?: CreateSettlementHookOptions,
 ) {
+  const auth = useContext(AuthContext);
   const queryClient = useQueryClient();
-  const defaultSpaceId = normalizeSpaceId(spaceId);
+  const defaultSpaceId = normalizeAuthOrSpaceId(spaceId);
+  const authenticatedUserId =
+    validationOptions?.userId !== undefined
+      ? normalizeAuthOrSpaceId(validationOptions.userId)
+      : normalizeAuthOrSpaceId(auth?.user?.id);
+
   const pendingRequestRef = useRef<PendingSettlementRecord | null>(null);
   const serverRetryMatchedRef = useRef(false);
   const wasIdempotentRetryRef = useRef(false);
@@ -178,11 +143,11 @@ export function useCreateSettlement(
     pendingRequestRef.current = null;
     serverRetryMatchedRef.current = false;
     wasIdempotentRetryRef.current = false;
-    if (defaultSpaceId) {
-      clearPendingRecord(defaultSpaceId);
+    if (authenticatedUserId && defaultSpaceId) {
+      clearPendingSettlementRecord(authenticatedUserId, defaultSpaceId);
     }
     setWasIdempotentRetry(false);
-  }, [defaultSpaceId]);
+  }, [authenticatedUserId, defaultSpaceId]);
 
   const mutation = useMutation<
     SettlementRow,
@@ -196,7 +161,8 @@ export function useCreateSettlement(
     },
     mutationFn: async (variables) => {
       const targetSpaceId =
-        normalizeSpaceId(variables.space_id) ?? defaultSpaceId ?? '';
+        normalizeAuthOrSpaceId(variables.space_id) ?? defaultSpaceId ?? '';
+      const effectiveUserId = authenticatedUserId;
       const actionSignature = buildPaymentActionSignature(
         targetSpaceId,
         variables,
@@ -211,12 +177,24 @@ export function useCreateSettlement(
       let shouldReconcileServer = Boolean(clientRequestId);
 
       if (!clientRequestId) {
-        const storedRecord =
-          pendingRequestRef.current?.actionSignature === actionSignature
+        const storedFromRef =
+          pendingRequestRef.current &&
+          pendingRequestRef.current.userId === (effectiveUserId ?? '') &&
+          pendingRequestRef.current.spaceId === targetSpaceId &&
+          pendingRequestRef.current.actionSignature === actionSignature
             ? pendingRequestRef.current
-            : targetSpaceId
-              ? readPendingRecord(targetSpaceId)
-              : null;
+            : null;
+
+        const storedFromStorage =
+          effectiveUserId && targetSpaceId
+            ? readPendingSettlementRecord(effectiveUserId, targetSpaceId)
+            : null;
+
+        const storedRecord =
+          storedFromRef ??
+          (storedFromStorage?.actionSignature === actionSignature
+            ? storedFromStorage
+            : null);
 
         if (storedRecord && storedRecord.actionSignature === actionSignature) {
           clientRequestId = storedRecord.clientRequestId;
@@ -225,13 +203,17 @@ export function useCreateSettlement(
         } else {
           clientRequestId = crypto.randomUUID();
           const newRecord: PendingSettlementRecord = {
+            userId: effectiveUserId ?? '',
+            spaceId: targetSpaceId,
             actionSignature,
             clientRequestId,
-            hadUncertainFailure: false,
+            // Mark in-flight mutations as uncertain before dispatching RPC so
+            // browser refresh or logout mid-request triggers server reconciliation on retry.
+            hadUncertainFailure: true,
           };
           pendingRequestRef.current = newRecord;
-          if (targetSpaceId) {
-            writePendingRecord(targetSpaceId, newRecord);
+          if (effectiveUserId && targetSpaceId) {
+            writePendingSettlementRecord(newRecord);
           }
         }
       }
@@ -279,6 +261,20 @@ export function useCreateSettlement(
         }
       }
 
+      // Ensure active in-flight attempt is persisted with hadUncertainFailure: true
+      // before calling RPC so mid-flight refresh/logout retains retry recovery token.
+      if (effectiveUserId && targetSpaceId && clientRequestId) {
+        const inFlightRecord: PendingSettlementRecord = {
+          userId: effectiveUserId,
+          spaceId: targetSpaceId,
+          actionSignature,
+          clientRequestId,
+          hadUncertainFailure: true,
+        };
+        pendingRequestRef.current = inFlightRecord;
+        writePendingSettlementRecord(inFlightRecord);
+      }
+
       return createSettlement(
         {
           space_id: targetSpaceId,
@@ -294,7 +290,7 @@ export function useCreateSettlement(
     },
     onSuccess: async (settlement, variables) => {
       const targetSpaceId =
-        normalizeSpaceId(variables.space_id) ??
+        normalizeAuthOrSpaceId(variables.space_id) ??
         defaultSpaceId ??
         settlement.space_id;
 
@@ -308,8 +304,8 @@ export function useCreateSettlement(
       wasIdempotentRetryRef.current = isRetry;
       setWasIdempotentRetry(isRetry);
       pendingRequestRef.current = null;
-      if (targetSpaceId) {
-        clearPendingRecord(targetSpaceId);
+      if (authenticatedUserId && targetSpaceId) {
+        clearPendingSettlementRecord(authenticatedUserId, targetSpaceId);
       }
 
       await Promise.all([
@@ -327,7 +323,7 @@ export function useCreateSettlement(
     },
     onError: async (error, variables) => {
       const targetSpaceId =
-        normalizeSpaceId(variables.space_id) ?? defaultSpaceId;
+        normalizeAuthOrSpaceId(variables.space_id) ?? defaultSpaceId;
 
       const isUncertainFailure =
         error instanceof SettlementServiceError
@@ -341,8 +337,8 @@ export function useCreateSettlement(
             hadUncertainFailure: true,
           };
           pendingRequestRef.current = updated;
-          if (targetSpaceId) {
-            writePendingRecord(targetSpaceId, updated);
+          if (authenticatedUserId && targetSpaceId) {
+            writePendingSettlementRecord(updated);
           }
         }
         return;
@@ -351,8 +347,8 @@ export function useCreateSettlement(
       // Deterministic / terminal error (including REPLAYED_REVERSED_SETTLEMENT,
       // IDEMPOTENCY_CONFLICT, OVERPAYMENT, etc.): clear pending idempotency record.
       pendingRequestRef.current = null;
-      if (targetSpaceId) {
-        clearPendingRecord(targetSpaceId);
+      if (authenticatedUserId && targetSpaceId) {
+        clearPendingSettlementRecord(authenticatedUserId, targetSpaceId);
       }
 
       if (
@@ -390,7 +386,7 @@ export function useCreateSettlement(
  */
 export function useReverseSettlement(spaceId: string | undefined | null) {
   const queryClient = useQueryClient();
-  const normalizedSpaceId = normalizeSpaceId(spaceId);
+  const normalizedSpaceId = normalizeAuthOrSpaceId(spaceId);
 
   return useMutation<SettlementRow, Error, ReverseSettlementInput>({
     mutationFn: (input) => reverseSettlement(input),

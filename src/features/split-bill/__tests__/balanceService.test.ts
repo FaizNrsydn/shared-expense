@@ -353,27 +353,37 @@ describe('balanceService — Phase 3 Stage 3A', () => {
       });
     });
 
-    it('rejects two owners, two members, or unknown role', () => {
+    it('accepts two owners or two members with distinct user IDs while rejecting unknown role or bad member count', () => {
       const [ownerRow, memberRow] = makeValidRows();
 
-      expect(() =>
-        validateWorkspaceBalanceResponse([
-          ownerRow,
-          { ...memberRow, role: 'owner' },
-        ]),
-      ).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
+      const twoOwners = validateWorkspaceBalanceResponse([
+        ownerRow,
+        { ...memberRow, role: 'owner' },
+      ]);
+      expect(twoOwners.map((row) => row.role)).toEqual(['owner', 'owner']);
 
-      expect(() =>
-        validateWorkspaceBalanceResponse([
-          { ...ownerRow, role: 'member' },
-          memberRow,
-        ]),
-      ).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
+      const twoMembers = validateWorkspaceBalanceResponse([
+        { ...ownerRow, role: 'member' },
+        memberRow,
+      ]);
+      expect(twoMembers.map((row) => row.role)).toEqual(['member', 'member']);
 
       expect(() =>
         validateWorkspaceBalanceResponse([
           { ...ownerRow, role: 'admin' },
           memberRow,
+        ]),
+      ).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
+
+      expect(() => validateWorkspaceBalanceResponse([ownerRow])).toThrow(
+        expect.objectContaining({ code: 'INVALID_RESPONSE' }),
+      );
+
+      expect(() =>
+        validateWorkspaceBalanceResponse([
+          ownerRow,
+          memberRow,
+          { ...memberRow, user_id: '00000000-0000-4000-8000-000000000099' },
         ]),
       ).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
     });

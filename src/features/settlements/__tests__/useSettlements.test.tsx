@@ -2,7 +2,13 @@ import { type ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthContext, type AuthContextValue } from '@/features/auth/AuthProvider';
 import type { SettlementRow } from '@/types/database';
+import {
+  clearResolvedPendingSettlements,
+  getPendingSettlementStorageKey,
+  writePendingSettlementRecord,
+} from '../pendingSettlementStorage';
 import {
   SettlementServiceError,
   createSettlement,
@@ -65,6 +71,28 @@ function createTestClient() {
       queries: { retry: false },
     },
   });
+}
+
+function createWrapper(
+  client: QueryClient,
+  userId: string | null = MEMBER_ID,
+) {
+  const authValue: AuthContextValue = {
+    session: userId ? ({ access_token: 'tok' } as never) : null,
+    user: userId ? ({ id: userId, email: `${userId}@example.com` } as never) : null,
+    isLoading: false,
+    isPasswordRecovery: false,
+    clearPasswordRecovery: vi.fn(),
+    signOut: vi.fn().mockResolvedValue(undefined),
+  };
+
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return (
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={authValue}>{children}</AuthContext.Provider>
+      </QueryClientProvider>
+    );
+  };
 }
 
 describe('useSettlements hooks — Phase 4 Stage 4C', () => {
@@ -331,9 +359,7 @@ describe('useSettlements hooks — Phase 4 Stage 4C', () => {
     const { result: hook1, unmount } = renderHook(
       () => useCreateSettlement(SPACE_A),
       {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={client1}>{children}</QueryClientProvider>
-        ),
+        wrapper: createWrapper(client1, MEMBER_ID),
       },
     );
 
@@ -353,6 +379,16 @@ describe('useSettlements hooks — Phase 4 Stage 4C', () => {
     const sentRequestId = mockCreateSettlement.mock.calls[0][0].client_request_id;
     expect(sentRequestId).toBeTruthy();
 
+    const scopedKey = getPendingSettlementStorageKey(MEMBER_ID, SPACE_A);
+    const storedRaw = window.sessionStorage.getItem(scopedKey);
+    expect(storedRaw).toBeTruthy();
+    expect(JSON.parse(storedRaw!)).toMatchObject({
+      userId: MEMBER_ID,
+      spaceId: SPACE_A,
+      clientRequestId: sentRequestId,
+      hadUncertainFailure: true,
+    });
+
     // Simulate hook remount / browser reload with a brand-new empty QueryClient cache
     unmount();
     const client2 = createTestClient();
@@ -367,9 +403,7 @@ describe('useSettlements hooks — Phase 4 Stage 4C', () => {
     ]);
 
     const { result: hook2 } = renderHook(() => useCreateSettlement(SPACE_A), {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client2}>{children}</QueryClientProvider>
-      ),
+      wrapper: createWrapper(client2, MEMBER_ID),
     });
 
     let retriedRow: SettlementRow | undefined;
@@ -383,6 +417,7 @@ describe('useSettlements hooks — Phase 4 Stage 4C', () => {
     expect(mockCreateSettlement).toHaveBeenCalledTimes(1);
     expect(retriedRow?.client_request_id).toBe(sentRequestId);
     expect(hook2.current.wasIdempotentRetry).toBe(true);
+    expect(window.sessionStorage.getItem(scopedKey)).toBeNull();
   });
 
   it('blocks retry after remount if the previously committed settlement was reversed before retry', async () => {
@@ -395,9 +430,7 @@ describe('useSettlements hooks — Phase 4 Stage 4C', () => {
     const { result: hook1, unmount } = renderHook(
       () => useCreateSettlement(SPACE_A),
       {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={client1}>{children}</QueryClientProvider>
-        ),
+        wrapper: createWrapper(client1, MEMBER_ID),
       },
     );
 
@@ -430,9 +463,7 @@ describe('useSettlements hooks — Phase 4 Stage 4C', () => {
     ]);
 
     const { result: hook2 } = renderHook(() => useCreateSettlement(SPACE_A), {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client2}>{children}</QueryClientProvider>
-      ),
+      wrapper: createWrapper(client2, MEMBER_ID),
     });
 
     await act(async () => {
@@ -441,5 +472,129 @@ describe('useSettlements hooks — Phase 4 Stage 4C', () => {
       });
     });
     expect(mockCreateSettlement).toHaveBeenCalledTimes(1);
+  });
+
+  it('scopes pending settlement storage per userId + spaceId, never writes anonymous keys, and preserves uncertain retries across logout/switch', async () => {
+    // 1. Unauthenticated call never writes to any anonymous/shared sessionStorage key
+    const anonClient = createTestClient();
+    mockCreateSettlement.mockRejectedValueOnce(
+      new SettlementServiceError('Network failed', 'NETWORK_ERROR'),
+    );
+
+    const { result: anonHook } = renderHook(() => useCreateSettlement(SPACE_A), {
+      wrapper: createWrapper(anonClient, null),
+    });
+
+    await act(async () => {
+      await expect(
+        anonHook.current.mutateAsync({
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 15_000,
+        }),
+      ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    });
+    expect(window.sessionStorage.length).toBe(0);
+
+    // 2. User B network failure persists key scoped strictly to MEMBER_ID:SPACE_A
+    const userBClient = createTestClient();
+    mockCreateSettlement.mockRejectedValueOnce(
+      new SettlementServiceError('Network failed', 'NETWORK_ERROR'),
+    );
+
+    const { result: userBHook, unmount: unmountB } = renderHook(
+      () => useCreateSettlement(SPACE_A),
+      {
+        wrapper: createWrapper(userBClient, MEMBER_ID),
+      },
+    );
+
+    const payload = {
+      from_user_id: MEMBER_ID,
+      to_user_id: OWNER_ID,
+      amount: 15_000,
+    };
+
+    await act(async () => {
+      await expect(userBHook.current.mutateAsync(payload)).rejects.toMatchObject({
+        code: 'NETWORK_ERROR',
+      });
+    });
+
+    const userBReqId = mockCreateSettlement.mock.calls[1][0].client_request_id;
+    const userBKey = getPendingSettlementStorageKey(MEMBER_ID, SPACE_A);
+    expect(window.sessionStorage.getItem(userBKey)).toBeTruthy();
+    unmountB();
+
+    // Seed a resolved/non-uncertain entry + malformed legacy key to verify cleanup
+    const ownerResolvedKey = getPendingSettlementStorageKey(OWNER_ID, SPACE_A);
+    writePendingSettlementRecord({
+      userId: OWNER_ID,
+      spaceId: SPACE_A,
+      actionSignature: 'resolved-sig',
+      clientRequestId: 'resolved-req',
+      hadUncertainFailure: false,
+    });
+    window.sessionStorage.setItem(
+      'shared-expense:pending-settlement:anonymous:legacy',
+      '{"clientRequestId":"anon-bad"}',
+    );
+
+    // Logout cleanup clears non-uncertain & malformed entries while retaining hadUncertainFailure: true
+    clearResolvedPendingSettlements();
+    expect(window.sessionStorage.getItem(ownerResolvedKey)).toBeNull();
+    expect(
+      window.sessionStorage.getItem(
+        'shared-expense:pending-settlement:anonymous:legacy',
+      ),
+    ).toBeNull();
+    expect(window.sessionStorage.getItem(userBKey)).toBeTruthy();
+
+    // 3. Another user (OWNER_ID) submitting an identical payload in SPACE_A must NOT reuse MEMBER_ID's clientRequestId
+    const ownerClient = createTestClient();
+    mockCreateSettlement.mockResolvedValueOnce(
+      makeSettlementRow({ id: 'owner-new', amount: 15_000 }),
+    );
+    const { result: ownerHook, unmount: unmountOwner } = renderHook(
+      () => useCreateSettlement(SPACE_A),
+      {
+        wrapper: createWrapper(ownerClient, OWNER_ID),
+      },
+    );
+
+    await act(async () => {
+      await ownerHook.current.mutateAsync(payload);
+    });
+
+    const ownerReqId = mockCreateSettlement.mock.calls[2][0].client_request_id;
+    expect(ownerReqId).not.toBe(userBReqId);
+    unmountOwner();
+
+    // 4. MEMBER_ID logs back in -> still recovers userBReqId cleanly
+    const userBClient2 = createTestClient();
+    mockFetchSettlements.mockResolvedValueOnce([]);
+    mockCreateSettlement.mockResolvedValueOnce(
+      makeSettlementRow({
+        id: 'member-recovered',
+        amount: 15_000,
+        client_request_id: userBReqId,
+      }),
+    );
+
+    const { result: userBHook2 } = renderHook(
+      () => useCreateSettlement(SPACE_A),
+      {
+        wrapper: createWrapper(userBClient2, MEMBER_ID),
+      },
+    );
+
+    await act(async () => {
+      await userBHook2.current.mutateAsync(payload);
+    });
+
+    expect(mockCreateSettlement.mock.calls[3][0].client_request_id).toBe(
+      userBReqId,
+    );
+    expect(window.sessionStorage.getItem(userBKey)).toBeNull();
   });
 });

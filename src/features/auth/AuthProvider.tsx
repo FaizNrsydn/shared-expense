@@ -3,12 +3,14 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { queryClient } from '@/lib/queryClient';
+import { clearResolvedPendingSettlements } from '@/features/settlements/pendingSettlementStorage';
 
 export interface AuthContextValue {
   session: Session | null;
@@ -22,10 +24,16 @@ export interface AuthContextValue {
 // eslint-disable-next-line react-refresh/only-export-components
 export const AuthContext = createContext<AuthContextValue | null>(null);
 
+function extractUserId(session: Session | null): string | null {
+  const id = session?.user?.id;
+  return typeof id === 'string' && id.trim().length > 0 ? id.trim() : null;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
+  const previousUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isSupabaseConfigured) {
@@ -35,32 +43,50 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     let mounted = true;
 
+    const applySessionTransition = (
+      nextSession: Session | null,
+      event?: string,
+    ) => {
+      const prevUserId = previousUserIdRef.current;
+      const nextUserId = extractUserId(nextSession);
+
+      const switchedAccount =
+        prevUserId !== null && prevUserId !== nextUserId;
+
+      if (switchedAccount || event === 'SIGNED_OUT') {
+        queryClient.clear();
+        clearResolvedPendingSettlements(prevUserId);
+        if (event !== 'PASSWORD_RECOVERY') {
+          setIsPasswordRecovery(false);
+        }
+      }
+
+      previousUserIdRef.current = nextUserId;
+      setSession(nextSession ?? null);
+
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      }
+
+      setIsLoading(false);
+    };
+
     supabase.auth
       .getSession()
       .then(({ data }) => {
         if (!mounted) return;
-        setSession(data.session ?? null);
-        setIsLoading(false);
+        applySessionTransition(data.session ?? null);
       })
       .catch(() => {
         if (!mounted) return;
-        setSession(null);
-        setIsLoading(false);
+        applySessionTransition(null);
       });
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
-      setSession(nextSession ?? null);
-      if (event === 'PASSWORD_RECOVERY') {
-        setIsPasswordRecovery(true);
-      }
-      if (event === 'SIGNED_OUT') {
-        setIsPasswordRecovery(false);
-        queryClient.clear();
-      }
-      setIsLoading(false);
+      applySessionTransition(nextSession ?? null, event);
     });
 
     return () => {
@@ -74,9 +100,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
-    await supabase.auth.signOut();
-    queryClient.clear();
-    setSession(null);
+    const activeUserId = previousUserIdRef.current;
+    try {
+      await supabase.auth.signOut();
+    } finally {
+      previousUserIdRef.current = null;
+      setIsPasswordRecovery(false);
+      clearResolvedPendingSettlements(activeUserId);
+      queryClient.clear();
+      setSession(null);
+    }
   }, []);
 
   const value = useMemo<AuthContextValue>(

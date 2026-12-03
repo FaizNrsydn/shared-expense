@@ -86,11 +86,12 @@ export function SettlementsPage() {
     isLoading: isSettlementsLoading,
     error: settlementsError,
     refetch: refetchSettlements,
-  } = useSettlements(workspace.space.id);
+  } = useSettlements(workspace.space.id, currentUserId);
 
   const createMutation = useCreateSettlement(workspace.space.id, {
     balances,
     memberIds,
+    userId: currentUserId,
   });
   const reverseMutation = useReverseSettlement(workspace.space.id);
 

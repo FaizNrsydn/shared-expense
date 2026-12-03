@@ -535,4 +535,257 @@ describe('reportsService & csvExport — Phase 5', () => {
     expect(febCsv).toContain('"Budi","Andi",75000,"reversed"');
     expect(febCsv).toContain('"\'=Reversal Februari"');
   });
+
+  it('accepts owner+owner and member+member while rejecting duplicate user_id, invalid role, 1 member, or >2 members', () => {
+    const ownerOwner = validateMonthlyReportResponse(
+      makeRawReportPayload({
+        members: [
+          {
+            user_id: USER_A,
+            display_name: 'Andi',
+            role: 'owner',
+            total_paid: 100_000,
+            paid_count: 1,
+            total_share: 80_000,
+          },
+          {
+            user_id: USER_B,
+            display_name: 'Budi',
+            role: 'owner',
+            total_paid: 80_000,
+            paid_count: 1,
+            total_share: 100_000,
+          },
+        ],
+      }),
+      2026,
+      1,
+      6,
+    );
+    expect(ownerOwner.members.map((m) => m.role)).toEqual(['owner', 'owner']);
+
+    const memberMember = validateMonthlyReportResponse(
+      makeRawReportPayload({
+        members: [
+          {
+            user_id: USER_A,
+            display_name: 'Andi',
+            role: 'member',
+            total_paid: 100_000,
+            paid_count: 1,
+            total_share: 80_000,
+          },
+          {
+            user_id: USER_B,
+            display_name: 'Budi',
+            role: 'member',
+            total_paid: 80_000,
+            paid_count: 1,
+            total_share: 100_000,
+          },
+        ],
+      }),
+      2026,
+      1,
+      6,
+    );
+    expect(memberMember.members.map((m) => m.role)).toEqual([
+      'member',
+      'member',
+    ]);
+
+    expect(() =>
+      validateMonthlyReportResponse(
+        makeRawReportPayload({
+          members: [
+            {
+              user_id: USER_A,
+              display_name: 'Andi',
+              role: 'owner',
+              total_paid: 180_000,
+              paid_count: 2,
+              total_share: 180_000,
+            },
+          ],
+        }),
+        2026,
+        1,
+        6,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
+
+    expect(() =>
+      validateMonthlyReportResponse(
+        makeRawReportPayload({
+          members: [
+            {
+              user_id: USER_A,
+              display_name: 'Andi',
+              role: 'owner',
+              total_paid: 100_000,
+              paid_count: 1,
+              total_share: 80_000,
+            },
+            {
+              user_id: USER_A,
+              display_name: 'Andi Duplikat',
+              role: 'member',
+              total_paid: 80_000,
+              paid_count: 1,
+              total_share: 100_000,
+            },
+          ],
+        }),
+        2026,
+        1,
+        6,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
+
+    expect(() =>
+      validateMonthlyReportResponse(
+        makeRawReportPayload({
+          members: [
+            {
+              user_id: USER_A,
+              display_name: 'Andi',
+              role: 'admin',
+              total_paid: 100_000,
+              paid_count: 1,
+              total_share: 80_000,
+            },
+            {
+              user_id: USER_B,
+              display_name: 'Budi',
+              role: 'member',
+              total_paid: 80_000,
+              paid_count: 1,
+              total_share: 100_000,
+            },
+          ],
+        }),
+        2026,
+        1,
+        6,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
+
+    expect(() =>
+      validateMonthlyReportResponse(
+        makeRawReportPayload({
+          members: [
+            {
+              user_id: USER_A,
+              display_name: 'Andi',
+              role: 'owner',
+              total_paid: 100_000,
+              paid_count: 1,
+              total_share: 80_000,
+            },
+            {
+              user_id: USER_B,
+              display_name: 'Budi',
+              role: 'member',
+              total_paid: 80_000,
+              paid_count: 1,
+              total_share: 100_000,
+            },
+            {
+              user_id: '44444444-4444-4444-8444-444444444444',
+              display_name: 'Cici',
+              role: 'member',
+              total_paid: 0,
+              paid_count: 0,
+              total_share: 0,
+            },
+          ],
+        }),
+        2026,
+        1,
+        6,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
+  });
+
+  it('preserves exact safe-integer amounts up to 9007199254740991 in report & CSV and rejects 9007199254740992', () => {
+    const safeReport = validateMonthlyReportResponse(
+      makeRawReportPayload({
+        overview: {
+          year: 2026,
+          month: 1,
+          year_month: '2026-01',
+          total_expense: Number.MAX_SAFE_INTEGER,
+          transaction_count: 1,
+          previous_total_expense: 0,
+          previous_transaction_count: 0,
+          amount_change: Number.MAX_SAFE_INTEGER,
+        },
+        categories: [
+          {
+            category_id: 'cat-food',
+            category_name: 'Food & Drinks',
+            category_icon: 'utensils',
+            total_amount: Number.MAX_SAFE_INTEGER,
+            transaction_count: 1,
+          },
+        ],
+        members: [
+          {
+            user_id: USER_A,
+            display_name: 'Andi',
+            role: 'owner',
+            total_paid: Number.MAX_SAFE_INTEGER,
+            paid_count: 1,
+            total_share: 4_503_599_627_370_496,
+          },
+          {
+            user_id: USER_B,
+            display_name: 'Budi',
+            role: 'member',
+            total_paid: 0,
+            paid_count: 0,
+            total_share: 4_503_599_627_370_495,
+          },
+        ],
+        trend: [
+          { year_month: '2025-08', total_expense: 0, transaction_count: 0 },
+          { year_month: '2025-09', total_expense: 0, transaction_count: 0 },
+          { year_month: '2025-10', total_expense: 0, transaction_count: 0 },
+          { year_month: '2025-11', total_expense: 0, transaction_count: 0 },
+          { year_month: '2025-12', total_expense: 0, transaction_count: 0 },
+          {
+            year_month: '2026-01',
+            total_expense: Number.MAX_SAFE_INTEGER,
+            transaction_count: 1,
+          },
+        ],
+      }),
+      2026,
+      1,
+      6,
+    );
+
+    const csv = buildMonthlyReportCsv(safeReport, 'Rumah Kita');
+    expect(csv).toContain('9007199254740991');
+
+    expect(() =>
+      validateMonthlyReportResponse(
+        makeRawReportPayload({
+          overview: {
+            year: 2026,
+            month: 1,
+            year_month: '2026-01',
+            total_expense: '9007199254740992',
+            transaction_count: 1,
+            previous_total_expense: 0,
+            previous_transaction_count: 0,
+            amount_change: '9007199254740992',
+          },
+        }),
+        2026,
+        1,
+        6,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'UNSAFE_AMOUNT' }));
+  });
 });

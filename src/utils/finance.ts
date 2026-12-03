@@ -146,8 +146,9 @@ export function safeSubtract(
 }
 
 /**
- * Deterministically orders the 2 workspace members: Owner first, then Member,
+ * Deterministically orders the 2 workspace members: Owner first (when present),
  * matching PostgreSQL ORDER BY (role = 'owner' DESC, joined_at ASC, user_id ASC).
+ * Accepts any valid 2-member composition ('owner' | 'member') with distinct user IDs.
  */
 export function orderWorkspaceMembers<T extends FinanceMemberInput>(
   members: readonly T[],
@@ -163,6 +164,12 @@ export function orderWorkspaceMembers<T extends FinanceMemberInput>(
     throw new Error('Workspace must have 2 distinct member user IDs');
   }
 
+  for (const member of members) {
+    if (member.role !== 'owner' && member.role !== 'member') {
+      throw new Error(`Invalid workspace member role: ${String(member.role)}`);
+    }
+  }
+
   const sorted = [...members].sort((a, b) => {
     const roleA = a.role === 'owner' ? 0 : 1;
     const roleB = b.role === 'owner' ? 0 : 1;
@@ -173,12 +180,6 @@ export function orderWorkspaceMembers<T extends FinanceMemberInput>(
 
     return compareStringsAsc(a.user_id, b.user_id);
   });
-
-  if (sorted[0].role !== 'owner' || sorted[1].role !== 'member') {
-    throw new Error(
-      'Workspace must contain exactly one owner and one member',
-    );
-  }
 
   return [sorted[0], sorted[1]];
 }

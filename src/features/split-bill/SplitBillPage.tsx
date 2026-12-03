@@ -97,15 +97,19 @@ export function SplitBillPage() {
     }
 
     try {
-      const ownerRow = balances.find((b) => b.role === 'owner');
-      const memberRow = balances.find((b) => b.role === 'member');
-      if (!ownerRow || !memberRow) {
-        throw new Error('Identitas owner dan member pada saldo tidak valid.');
+      const [first, second] = balances;
+      if (!first || !second || first.user_id === second.user_id) {
+        throw new Error('Identitas anggota pada saldo workspace tidak valid.');
       }
+
+      const orderedMembers: [typeof first, typeof second] =
+        first.role === 'member' && second.role === 'owner'
+          ? [second, first]
+          : [first, second];
 
       return {
         summary: getBalanceSummary(currentUserId, balances),
-        orderedMembers: [ownerRow, memberRow],
+        orderedMembers,
         error: null,
       };
     } catch (err) {
@@ -182,14 +186,22 @@ export function SplitBillPage() {
     [balances],
   );
 
+  const fallbackMembers =
+    workspace.members.length === 2
+      ? workspace.members[0].role === 'member' &&
+        workspace.members[1].role === 'owner'
+        ? [workspace.members[1], workspace.members[0]]
+        : [workspace.members[0], workspace.members[1]]
+      : workspace.members;
+
   const ownerName =
     balanceEvaluation.orderedMembers?.[0].display_name ??
-    workspace.members.find((m) => m.role === 'owner')?.display_name ??
-    'Owner';
+    fallbackMembers[0]?.display_name ??
+    'Anggota 1';
   const memberName =
     balanceEvaluation.orderedMembers?.[1].display_name ??
-    workspace.members.find((m) => m.role === 'member')?.display_name ??
-    'Member';
+    fallbackMembers[1]?.display_name ??
+    'Anggota 2';
 
   return (
     <AppShell

@@ -358,22 +358,16 @@ export function validateWorkspaceBalanceResponse(
     );
   }
 
-  const rows = [first, second];
-  const ownerRow = rows.find((row) => row.role === 'owner');
-  const memberRow = rows.find((row) => row.role === 'member');
-
-  if (!ownerRow || !memberRow || ownerRow.user_id === memberRow.user_id) {
-    throw new BalanceServiceError(
-      'Data saldo workspace harus memuat tepat satu owner dan satu member.',
-      'INVALID_RESPONSE',
-    );
-  }
+  const orderedRows: [WorkspaceMemberBalance, WorkspaceMemberBalance] =
+    first.role === 'member' && second.role === 'owner'
+      ? [second, first]
+      : [first, second];
 
   let invariantSum: number;
   try {
     invariantSum = safeAdd(
-      ownerRow.net_balance,
-      memberRow.net_balance,
+      orderedRows[0].net_balance,
+      orderedRows[1].net_balance,
       'workspace net balance invariant',
     );
   } catch {
@@ -390,7 +384,7 @@ export function validateWorkspaceBalanceResponse(
     );
   }
 
-  return [ownerRow, memberRow];
+  return orderedRows;
 }
 
 /**
