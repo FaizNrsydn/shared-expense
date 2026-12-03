@@ -144,6 +144,62 @@ export function clearPendingSettlementRecord(
 }
 
 /**
+ * Clears the stored pending record for `(userId, spaceId)` ONLY when it still
+ * matches the exact `(actionSignature, clientRequestId)` of the completed or
+ * deterministically failed attempt, preventing concurrent mutations from removing
+ * another action's token.
+ */
+export function clearPendingSettlementRecordIfMatch(
+  userId: string | null | undefined,
+  spaceId: string | null | undefined,
+  actionSignature: string,
+  clientRequestId: string,
+): void {
+  const existing = readPendingSettlementRecord(userId, spaceId);
+  if (
+    existing &&
+    existing.actionSignature === actionSignature &&
+    existing.clientRequestId === clientRequestId
+  ) {
+    clearPendingSettlementRecord(existing.userId, existing.spaceId);
+  }
+}
+
+/**
+ * Persists an uncertain failure flag for `(record.userId, record.spaceId)` only
+ * when storage is either empty or already holds the same `(actionSignature, clientRequestId)`,
+ * preventing older uncertain failures from clobbering a newer pending action.
+ */
+export function writePendingSettlementUncertainIfCompatible(
+  record: PendingSettlementRecord,
+): void {
+  const normalizedUserId = normalizeAuthOrSpaceId(record.userId);
+  const normalizedSpaceId = normalizeAuthOrSpaceId(record.spaceId);
+  if (!normalizedUserId || !normalizedSpaceId) {
+    return;
+  }
+
+  const existing = readPendingSettlementRecord(
+    normalizedUserId,
+    normalizedSpaceId,
+  );
+  if (
+    existing &&
+    (existing.actionSignature !== record.actionSignature ||
+      existing.clientRequestId !== record.clientRequestId)
+  ) {
+    return;
+  }
+
+  writePendingSettlementRecord({
+    ...record,
+    userId: normalizedUserId,
+    spaceId: normalizedSpaceId,
+    hadUncertainFailure: true,
+  });
+}
+
+/**
  * Clears resolved or legacy/malformed pending settlement entries on logout or
  * account switch, while retaining entries marked `hadUncertainFailure: true`
  * scoped to `(userId, spaceId)` so retry reconciliation can recover safely

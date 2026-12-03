@@ -7,6 +7,7 @@ import type { SettlementRow } from '@/types/database';
 import {
   clearResolvedPendingSettlements,
   getPendingSettlementStorageKey,
+  readPendingSettlementRecord,
   writePendingSettlementRecord,
 } from '../pendingSettlementStorage';
 import {
@@ -596,5 +597,370 @@ describe('useSettlements hooks — Phase 4 Stage 4C', () => {
       userBReqId,
     );
     expect(window.sessionStorage.getItem(userBKey)).toBeNull();
+  });
+
+  describe('Stage 2.2-B — Immutable Mutation Callback Identity & Concurrency Safety', () => {
+    function createDeferred<T>() {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    function createSwitchableAuthWrapper(client: QueryClient) {
+      let activeUserId: string | null = OWNER_ID;
+
+      function Wrapper({ children }: { children: ReactNode }) {
+        const authValue: AuthContextValue = {
+          session: activeUserId ? ({ access_token: 'tok' } as never) : null,
+          user: activeUserId
+            ? ({ id: activeUserId, email: `${activeUserId}@example.com` } as never)
+            : null,
+          isLoading: false,
+          isPasswordRecovery: false,
+          clearPasswordRecovery: vi.fn(),
+          signOut: vi.fn().mockResolvedValue(undefined),
+        };
+
+        return (
+          <QueryClientProvider client={client}>
+            <AuthContext.Provider value={authValue}>
+              {children}
+            </AuthContext.Provider>
+          </QueryClientProvider>
+        );
+      }
+
+      return {
+        wrapper: Wrapper,
+        setUserId: (nextUserId: string | null) => {
+          activeUserId = nextUserId;
+        },
+      };
+    }
+
+    it('Test 1 — Successful mutation after account switch clears only User A pending record and leaves User B intact', async () => {
+      const client = createTestClient();
+      const authCtrl = createSwitchableAuthWrapper(client);
+      const deferred = createDeferred<SettlementRow>();
+      mockCreateSettlement.mockReturnValueOnce(deferred.promise);
+
+      writePendingSettlementRecord({
+        userId: MEMBER_ID,
+        spaceId: SPACE_A,
+        actionSignature: 'member-pending-sig',
+        clientRequestId: 'member-pending-req',
+        hadUncertainFailure: true,
+      });
+
+      const { result, rerender } = renderHook(
+        () => useCreateSettlement(SPACE_A),
+        { wrapper: authCtrl.wrapper },
+      );
+
+      let pendingMutation!: Promise<SettlementRow>;
+      act(() => {
+        pendingMutation = result.current.mutateAsync({
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 25_000,
+        });
+      });
+
+      const userAKey = getPendingSettlementStorageKey(OWNER_ID, SPACE_A);
+      const userBKey = getPendingSettlementStorageKey(MEMBER_ID, SPACE_A);
+      await waitFor(() => {
+        expect(window.sessionStorage.getItem(userAKey)).toBeTruthy();
+      });
+
+      // Switch session to User B while User A request is still in-flight
+      authCtrl.setUserId(MEMBER_ID);
+      rerender();
+
+      await act(async () => {
+        deferred.resolve(makeSettlementRow({ id: 'settled-after-switch' }));
+        await pendingMutation;
+      });
+
+      expect(window.sessionStorage.getItem(userAKey)).toBeNull();
+      expect(readPendingSettlementRecord(MEMBER_ID, SPACE_A)).toMatchObject({
+        userId: MEMBER_ID,
+        clientRequestId: 'member-pending-req',
+        hadUncertainFailure: true,
+      });
+      expect(window.sessionStorage.getItem(userBKey)).toBeTruthy();
+    });
+
+    it('Test 2 — Uncertain network failure after account switch preserves User A pending record without touching User B', async () => {
+      const client = createTestClient();
+      const authCtrl = createSwitchableAuthWrapper(client);
+      const deferred = createDeferred<SettlementRow>();
+      mockCreateSettlement.mockReturnValueOnce(deferred.promise);
+
+      writePendingSettlementRecord({
+        userId: MEMBER_ID,
+        spaceId: SPACE_A,
+        actionSignature: 'member-pending-sig',
+        clientRequestId: 'member-pending-req',
+        hadUncertainFailure: true,
+      });
+
+      const { result, rerender } = renderHook(
+        () => useCreateSettlement(SPACE_A),
+        { wrapper: authCtrl.wrapper },
+      );
+
+      let pendingMutation!: Promise<SettlementRow>;
+      act(() => {
+        pendingMutation = result.current.mutateAsync({
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 35_000,
+        });
+      });
+
+      const userAKey = getPendingSettlementStorageKey(OWNER_ID, SPACE_A);
+      await waitFor(() => {
+        expect(window.sessionStorage.getItem(userAKey)).toBeTruthy();
+      });
+
+      authCtrl.setUserId(MEMBER_ID);
+      rerender();
+
+      await act(async () => {
+        deferred.reject(
+          new SettlementServiceError('Network lost', 'NETWORK_ERROR'),
+        );
+        await expect(pendingMutation).rejects.toMatchObject({
+          code: 'NETWORK_ERROR',
+        });
+      });
+
+      expect(readPendingSettlementRecord(OWNER_ID, SPACE_A)).toMatchObject({
+        userId: OWNER_ID,
+        spaceId: SPACE_A,
+        hadUncertainFailure: true,
+      });
+      expect(readPendingSettlementRecord(MEMBER_ID, SPACE_A)).toMatchObject({
+        userId: MEMBER_ID,
+        clientRequestId: 'member-pending-req',
+        hadUncertainFailure: true,
+      });
+    });
+
+    it('Test 3 — Deterministic business validation error after account switch clears only User A record and leaves User B intact', async () => {
+      const client = createTestClient();
+      const authCtrl = createSwitchableAuthWrapper(client);
+      const deferred = createDeferred<SettlementRow>();
+      mockCreateSettlement.mockReturnValueOnce(deferred.promise);
+
+      writePendingSettlementRecord({
+        userId: MEMBER_ID,
+        spaceId: SPACE_A,
+        actionSignature: 'member-pending-sig',
+        clientRequestId: 'member-pending-req',
+        hadUncertainFailure: true,
+      });
+
+      const { result, rerender } = renderHook(
+        () => useCreateSettlement(SPACE_A),
+        { wrapper: authCtrl.wrapper },
+      );
+
+      let pendingMutation!: Promise<SettlementRow>;
+      act(() => {
+        pendingMutation = result.current.mutateAsync({
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 99_000,
+        });
+      });
+
+      const userAKey = getPendingSettlementStorageKey(OWNER_ID, SPACE_A);
+      await waitFor(() => {
+        expect(window.sessionStorage.getItem(userAKey)).toBeTruthy();
+      });
+
+      authCtrl.setUserId(MEMBER_ID);
+      rerender();
+
+      await act(async () => {
+        deferred.reject(
+          new SettlementServiceError('Overpayment blocked', 'OVERPAYMENT'),
+        );
+        await expect(pendingMutation).rejects.toMatchObject({
+          code: 'OVERPAYMENT',
+        });
+      });
+
+      expect(window.sessionStorage.getItem(userAKey)).toBeNull();
+      expect(readPendingSettlementRecord(MEMBER_ID, SPACE_A)).toMatchObject({
+        userId: MEMBER_ID,
+        clientRequestId: 'member-pending-req',
+        hadUncertainFailure: true,
+      });
+    });
+
+    it('Test 4 — User A returns after uncertain failure and account switch, reconciling with exact client_request_id without duplicates', async () => {
+      const client = createTestClient();
+      const authCtrl = createSwitchableAuthWrapper(client);
+      const deferred = createDeferred<SettlementRow>();
+      mockCreateSettlement.mockReturnValueOnce(deferred.promise);
+
+      const { result, rerender } = renderHook(
+        () => useCreateSettlement(SPACE_A),
+        { wrapper: authCtrl.wrapper },
+      );
+
+      const payload = {
+        from_user_id: MEMBER_ID,
+        to_user_id: OWNER_ID,
+        amount: 55_000,
+        note: 'Transfer kembali',
+      };
+
+      let pendingMutation!: Promise<SettlementRow>;
+      act(() => {
+        pendingMutation = result.current.mutateAsync(payload);
+      });
+
+      await waitFor(() => {
+        expect(mockCreateSettlement).toHaveBeenCalledTimes(1);
+      });
+      const initialReqId =
+        mockCreateSettlement.mock.calls[0][0].client_request_id;
+
+      // Switch to User B, request drops with NETWORK_ERROR
+      authCtrl.setUserId(MEMBER_ID);
+      rerender();
+      await act(async () => {
+        deferred.reject(
+          new SettlementServiceError('Network lost', 'NETWORK_ERROR'),
+        );
+        await expect(pendingMutation).rejects.toMatchObject({
+          code: 'NETWORK_ERROR',
+        });
+      });
+
+      // User A logs back in -> server actually committed initialReqId
+      authCtrl.setUserId(OWNER_ID);
+      rerender();
+      mockFetchSettlements.mockResolvedValueOnce([
+        makeSettlementRow({
+          id: 'settle-committed-a',
+          amount: 55_000,
+          client_request_id: initialReqId,
+        }),
+      ]);
+
+      let reconciledRow!: SettlementRow;
+      await act(async () => {
+        reconciledRow = await result.current.mutateAsync(payload);
+      });
+
+      expect(mockFetchSettlements).toHaveBeenCalledWith(SPACE_A);
+      expect(mockCreateSettlement).toHaveBeenCalledTimes(1);
+      expect(reconciledRow.id).toBe('settle-committed-a');
+      expect(reconciledRow.client_request_id).toBe(initialReqId);
+      expect(result.current.getWasIdempotentRetry()).toBe(true);
+      expect(
+        window.sessionStorage.getItem(
+          getPendingSettlementStorageKey(OWNER_ID, SPACE_A),
+        ),
+      ).toBeNull();
+    });
+
+    it('Test 5 — Concurrent mutation safety prevents overlapping distinct actions from colliding or deleting each other', async () => {
+      const client = createTestClient();
+      const d1 = createDeferred<SettlementRow>();
+      const d2 = createDeferred<SettlementRow>();
+
+      mockCreateSettlement
+        .mockReturnValueOnce(d1.promise)
+        .mockReturnValueOnce(d2.promise);
+
+      const { result } = renderHook(() => useCreateSettlement(SPACE_A), {
+        wrapper: createWrapper(client, OWNER_ID),
+      });
+
+      const payload1 = {
+        from_user_id: MEMBER_ID,
+        to_user_id: OWNER_ID,
+        amount: 10_000,
+        note: 'Aksi 1',
+      };
+      const payload2 = {
+        from_user_id: MEMBER_ID,
+        to_user_id: OWNER_ID,
+        amount: 20_000,
+        note: 'Aksi 2',
+      };
+
+      let p1!: Promise<SettlementRow>;
+      let p2!: Promise<SettlementRow>;
+      act(() => {
+        p1 = result.current.mutateAsync(payload1);
+        p2 = result.current.mutateAsync(payload2);
+      });
+
+      await waitFor(() => {
+        expect(mockCreateSettlement).toHaveBeenCalledTimes(2);
+      });
+
+      const reqId1 = mockCreateSettlement.mock.calls[0][0].client_request_id;
+      const reqId2 = mockCreateSettlement.mock.calls[1][0].client_request_id;
+      expect(reqId1).not.toBe(reqId2);
+
+      // Action 1 fails deterministically while Action 2 is still in storage -> must NOT delete Action 2's record
+      await act(async () => {
+        d1.reject(new SettlementServiceError('Bad input', 'INVALID_INPUT'));
+        await expect(p1).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+      });
+
+      expect(readPendingSettlementRecord(OWNER_ID, SPACE_A)).toMatchObject({
+        clientRequestId: reqId2,
+        hadUncertainFailure: true,
+      });
+
+      // Action 2 then fails with NETWORK_ERROR -> stays persisted with reqId2 for retry
+      await act(async () => {
+        d2.reject(new SettlementServiceError('Timeout', 'NETWORK_ERROR'));
+        await expect(p2).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+      });
+
+      expect(readPendingSettlementRecord(OWNER_ID, SPACE_A)).toMatchObject({
+        clientRequestId: reqId2,
+        hadUncertainFailure: true,
+      });
+
+      // Retrying Action 2 reuses reqId2; retrying Action 1 gets a new reqId (not reqId2)
+      mockFetchSettlements.mockResolvedValueOnce([]);
+      mockCreateSettlement
+        .mockResolvedValueOnce(
+          makeSettlementRow({
+            id: 'res-2',
+            amount: 20_000,
+            client_request_id: reqId2,
+          }),
+        )
+        .mockResolvedValueOnce(makeSettlementRow({ id: 'res-1', amount: 10_000 }));
+
+      await act(async () => {
+        await result.current.mutateAsync(payload2);
+      });
+      expect(mockCreateSettlement.mock.calls[2][0].client_request_id).toBe(
+        reqId2,
+      );
+
+      await act(async () => {
+        await result.current.mutateAsync(payload1);
+      });
+      const reqId1Fresh =
+        mockCreateSettlement.mock.calls[3][0].client_request_id;
+      expect(reqId1Fresh).not.toBe(reqId2);
+    });
   });
 });

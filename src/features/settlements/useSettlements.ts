@@ -13,9 +13,11 @@ import type {
 } from '@/types/domain';
 import {
   clearPendingSettlementRecord,
+  clearPendingSettlementRecordIfMatch,
   normalizeAuthOrSpaceId,
   readPendingSettlementRecord,
   writePendingSettlementRecord,
+  writePendingSettlementUncertainIfCompatible,
   type PendingSettlementRecord,
 } from './pendingSettlementStorage';
 import {
@@ -112,6 +114,22 @@ function buildPaymentActionSignature(
 
 const UNCERTAIN_FAILURE_CODES = new Set(['NETWORK_ERROR', 'RPC_ERROR']);
 
+interface SettlementMutationContext {
+  userId: string | null;
+  spaceId: string;
+  actionSignature: string;
+  clientRequestId: string;
+  memoryKey: string;
+}
+
+function buildMemoryPendingKey(
+  userId: string | null,
+  spaceId: string,
+  actionSignature: string,
+): string {
+  return JSON.stringify([userId ?? null, spaceId, actionSignature]);
+}
+
 /**
  * Creates a partial or full settlement with durable client-side `client_request_id`
  * retention scoped per `(userId, spaceId)` across retries, remounts, and refreshes,
@@ -129,8 +147,14 @@ export function useCreateSettlement(
       ? normalizeAuthOrSpaceId(validationOptions.userId)
       : normalizeAuthOrSpaceId(auth?.user?.id);
 
-  const pendingRequestRef = useRef<PendingSettlementRecord | null>(null);
-  const serverRetryMatchedRef = useRef(false);
+  const latestAuthenticatedUserIdRef = useRef<string | null>(
+    authenticatedUserId,
+  );
+  latestAuthenticatedUserIdRef.current = authenticatedUserId;
+
+  const inMemoryPendingMapRef = useRef<Map<string, PendingSettlementRecord>>(
+    new Map(),
+  );
   const wasIdempotentRetryRef = useRef(false);
   const [wasIdempotentRetry, setWasIdempotentRetry] = useState(false);
 
@@ -140,14 +164,111 @@ export function useCreateSettlement(
   );
 
   const resetIdempotencyState = useCallback(() => {
-    pendingRequestRef.current = null;
-    serverRetryMatchedRef.current = false;
+    const activeUserId = latestAuthenticatedUserIdRef.current;
+    const prefix = JSON.stringify([activeUserId ?? null, defaultSpaceId ?? '']).slice(
+      0,
+      -1,
+    );
+    for (const key of inMemoryPendingMapRef.current.keys()) {
+      if (key.startsWith(`${prefix},`)) {
+        inMemoryPendingMapRef.current.delete(key);
+      }
+    }
+
     wasIdempotentRetryRef.current = false;
-    if (authenticatedUserId && defaultSpaceId) {
-      clearPendingSettlementRecord(authenticatedUserId, defaultSpaceId);
+    if (activeUserId && defaultSpaceId) {
+      clearPendingSettlementRecord(activeUserId, defaultSpaceId);
     }
     setWasIdempotentRetry(false);
-  }, [authenticatedUserId, defaultSpaceId]);
+  }, [defaultSpaceId]);
+
+  const handleAttemptSuccess = useCallback(
+    (
+      attempt: SettlementMutationContext,
+      settlement: SettlementRow,
+      matchedServerRetry: boolean,
+    ) => {
+      const currentInMemory = inMemoryPendingMapRef.current.get(
+        attempt.memoryKey,
+      );
+      if (
+        currentInMemory &&
+        currentInMemory.clientRequestId === attempt.clientRequestId
+      ) {
+        inMemoryPendingMapRef.current.delete(attempt.memoryKey);
+      }
+
+      if (attempt.userId && attempt.spaceId) {
+        clearPendingSettlementRecordIfMatch(
+          attempt.userId,
+          attempt.spaceId,
+          attempt.actionSignature,
+          attempt.clientRequestId,
+        );
+      }
+
+      const existingRows = queryClient.getQueryData<SettlementRow[]>(
+        getSettlementsQueryKey(attempt.spaceId || settlement.space_id),
+      );
+      const isRetry =
+        matchedServerRetry ||
+        Boolean(existingRows?.some((row) => row.id === settlement.id));
+
+      // Only update hook-level UI retry indicator if the active authenticated user
+      // still matches the initiating user of this mutation attempt.
+      if (attempt.userId === latestAuthenticatedUserIdRef.current) {
+        wasIdempotentRetryRef.current = isRetry;
+        setWasIdempotentRetry(isRetry);
+      }
+    },
+    [queryClient],
+  );
+
+  const handleAttemptError = useCallback(
+    (attempt: SettlementMutationContext, error: unknown) => {
+      const isUncertainFailure =
+        error instanceof SettlementServiceError
+          ? UNCERTAIN_FAILURE_CODES.has(error.code)
+          : true;
+
+      if (isUncertainFailure) {
+        const uncertainRecord: PendingSettlementRecord = {
+          userId: attempt.userId ?? '',
+          spaceId: attempt.spaceId,
+          actionSignature: attempt.actionSignature,
+          clientRequestId: attempt.clientRequestId,
+          hadUncertainFailure: true,
+        };
+        inMemoryPendingMapRef.current.set(attempt.memoryKey, uncertainRecord);
+        if (attempt.userId && attempt.spaceId) {
+          writePendingSettlementUncertainIfCompatible(uncertainRecord);
+        }
+        return;
+      }
+
+      // Deterministic / terminal error (including REPLAYED_REVERSED_SETTLEMENT,
+      // IDEMPOTENCY_CONFLICT, OVERPAYMENT, etc.): clear only this attempt's matching record.
+      const currentInMemory = inMemoryPendingMapRef.current.get(
+        attempt.memoryKey,
+      );
+      if (
+        currentInMemory &&
+        currentInMemory.clientRequestId === attempt.clientRequestId
+      ) {
+        inMemoryPendingMapRef.current.delete(attempt.memoryKey);
+      }
+
+      if (attempt.userId && attempt.spaceId) {
+        clearPendingSettlementRecordIfMatch(
+          attempt.userId,
+          attempt.spaceId,
+          attempt.actionSignature,
+          attempt.clientRequestId,
+        );
+      }
+    },
+    [],
+  );
 
   const mutation = useMutation<
     SettlementRow,
@@ -155,17 +276,21 @@ export function useCreateSettlement(
     CreateSettlementMutationVariables
   >({
     onMutate: () => {
-      serverRetryMatchedRef.current = false;
       wasIdempotentRetryRef.current = false;
       setWasIdempotentRetry(false);
     },
     mutationFn: async (variables) => {
+      const initiatingUserId = authenticatedUserId;
       const targetSpaceId =
         normalizeAuthOrSpaceId(variables.space_id) ?? defaultSpaceId ?? '';
-      const effectiveUserId = authenticatedUserId;
       const actionSignature = buildPaymentActionSignature(
         targetSpaceId,
         variables,
+      );
+      const memoryKey = buildMemoryPendingKey(
+        initiatingUserId,
+        targetSpaceId,
+        actionSignature,
       );
 
       let clientRequestId =
@@ -177,21 +302,14 @@ export function useCreateSettlement(
       let shouldReconcileServer = Boolean(clientRequestId);
 
       if (!clientRequestId) {
-        const storedFromRef =
-          pendingRequestRef.current &&
-          pendingRequestRef.current.userId === (effectiveUserId ?? '') &&
-          pendingRequestRef.current.spaceId === targetSpaceId &&
-          pendingRequestRef.current.actionSignature === actionSignature
-            ? pendingRequestRef.current
-            : null;
-
+        const storedFromMemory = inMemoryPendingMapRef.current.get(memoryKey);
         const storedFromStorage =
-          effectiveUserId && targetSpaceId
-            ? readPendingSettlementRecord(effectiveUserId, targetSpaceId)
+          initiatingUserId && targetSpaceId
+            ? readPendingSettlementRecord(initiatingUserId, targetSpaceId)
             : null;
 
         const storedRecord =
-          storedFromRef ??
+          storedFromMemory ??
           (storedFromStorage?.actionSignature === actionSignature
             ? storedFromStorage
             : null);
@@ -199,114 +317,102 @@ export function useCreateSettlement(
         if (storedRecord && storedRecord.actionSignature === actionSignature) {
           clientRequestId = storedRecord.clientRequestId;
           shouldReconcileServer = storedRecord.hadUncertainFailure;
-          pendingRequestRef.current = storedRecord;
         } else {
           clientRequestId = crypto.randomUUID();
-          const newRecord: PendingSettlementRecord = {
-            userId: effectiveUserId ?? '',
-            spaceId: targetSpaceId,
-            actionSignature,
-            clientRequestId,
-            // Mark in-flight mutations as uncertain before dispatching RPC so
-            // browser refresh or logout mid-request triggers server reconciliation on retry.
-            hadUncertainFailure: true,
-          };
-          pendingRequestRef.current = newRecord;
-          if (effectiveUserId && targetSpaceId) {
-            writePendingSettlementRecord(newRecord);
-          }
         }
       }
 
-      // Authoritative server check when retrying after an uncertain/dropped response
-      // or when replaying an explicit client_request_id (never relies solely on cache).
-      if (shouldReconcileServer && targetSpaceId) {
-        let serverRows: SettlementRow[] | null = null;
-        try {
-          const fetched = await fetchSettlements(targetSpaceId);
-          if (Array.isArray(fetched)) {
-            serverRows = fetched;
-          }
-        } catch {
-          serverRows = null;
-        }
+      const attemptContext: SettlementMutationContext = {
+        userId: initiatingUserId,
+        spaceId: targetSpaceId,
+        actionSignature,
+        clientRequestId,
+        memoryKey,
+      };
 
-        if (serverRows) {
-          const existingOnServer = serverRows.find(
-            (row) => row.client_request_id === clientRequestId,
-          );
-          if (existingOnServer) {
-            const payloadMatches =
-              existingOnServer.from_user_id === variables.from_user_id.trim() &&
-              existingOnServer.to_user_id === variables.to_user_id.trim() &&
-              existingOnServer.amount === variables.amount;
-
-            if (!payloadMatches) {
-              throw new SettlementServiceError(
-                'Permintaan settlement bertabrakan dengan transaksi sebelumnya.',
-                'IDEMPOTENCY_CONFLICT',
-              );
-            }
-
-            if (existingOnServer.status === 'reversed') {
-              throw new SettlementServiceError(
-                'Transaksi settlement untuk permintaan ini sebelumnya telah dibatalkan (reversed) dan tidak dicatat sebagai pembayaran baru.',
-                'REPLAYED_REVERSED_SETTLEMENT',
-              );
-            }
-
-            serverRetryMatchedRef.current = true;
-            return existingOnServer;
-          }
-        }
-      }
-
-      // Ensure active in-flight attempt is persisted with hadUncertainFailure: true
-      // before calling RPC so mid-flight refresh/logout retains retry recovery token.
-      if (effectiveUserId && targetSpaceId && clientRequestId) {
-        const inFlightRecord: PendingSettlementRecord = {
-          userId: effectiveUserId,
-          spaceId: targetSpaceId,
-          actionSignature,
-          clientRequestId,
-          hadUncertainFailure: true,
-        };
-        pendingRequestRef.current = inFlightRecord;
+      // Mark in-flight attempt with immutable initiating userId before awaiting RPC
+      // so refresh/logout or account switch preserves retry recovery safely.
+      const inFlightRecord: PendingSettlementRecord = {
+        userId: initiatingUserId ?? '',
+        spaceId: targetSpaceId,
+        actionSignature,
+        clientRequestId,
+        hadUncertainFailure: true,
+      };
+      inMemoryPendingMapRef.current.set(memoryKey, inFlightRecord);
+      if (initiatingUserId && targetSpaceId) {
         writePendingSettlementRecord(inFlightRecord);
       }
 
-      return createSettlement(
-        {
-          space_id: targetSpaceId,
-          from_user_id: variables.from_user_id,
-          to_user_id: variables.to_user_id,
-          amount: variables.amount,
-          client_request_id: clientRequestId,
-          settled_at: variables.settled_at ?? null,
-          note: variables.note ?? null,
-        },
-        validationOptions,
-      );
+      try {
+        // Authoritative server check when retrying after an uncertain/dropped response
+        // or when replaying an explicit client_request_id (never relies solely on cache).
+        if (shouldReconcileServer && targetSpaceId) {
+          let serverRows: SettlementRow[] | null = null;
+          try {
+            const fetched = await fetchSettlements(targetSpaceId);
+            if (Array.isArray(fetched)) {
+              serverRows = fetched;
+            }
+          } catch {
+            serverRows = null;
+          }
+
+          if (serverRows) {
+            const existingOnServer = serverRows.find(
+              (row) => row.client_request_id === clientRequestId,
+            );
+            if (existingOnServer) {
+              const payloadMatches =
+                existingOnServer.from_user_id === variables.from_user_id.trim() &&
+                existingOnServer.to_user_id === variables.to_user_id.trim() &&
+                existingOnServer.amount === variables.amount;
+
+              if (!payloadMatches) {
+                throw new SettlementServiceError(
+                  'Permintaan settlement bertabrakan dengan transaksi sebelumnya.',
+                  'IDEMPOTENCY_CONFLICT',
+                );
+              }
+
+              if (existingOnServer.status === 'reversed') {
+                throw new SettlementServiceError(
+                  'Transaksi settlement untuk permintaan ini sebelumnya telah dibatalkan (reversed) dan tidak dicatat sebagai pembayaran baru.',
+                  'REPLAYED_REVERSED_SETTLEMENT',
+                );
+              }
+
+              handleAttemptSuccess(attemptContext, existingOnServer, true);
+              return existingOnServer;
+            }
+          }
+        }
+
+        const created = await createSettlement(
+          {
+            space_id: targetSpaceId,
+            from_user_id: variables.from_user_id,
+            to_user_id: variables.to_user_id,
+            amount: variables.amount,
+            client_request_id: clientRequestId,
+            settled_at: variables.settled_at ?? null,
+            note: variables.note ?? null,
+          },
+          validationOptions,
+        );
+
+        handleAttemptSuccess(attemptContext, created, false);
+        return created;
+      } catch (err) {
+        handleAttemptError(attemptContext, err);
+        throw err;
+      }
     },
     onSuccess: async (settlement, variables) => {
       const targetSpaceId =
         normalizeAuthOrSpaceId(variables.space_id) ??
         defaultSpaceId ??
         settlement.space_id;
-
-      const existingRows = queryClient.getQueryData<SettlementRow[]>(
-        getSettlementsQueryKey(targetSpaceId),
-      );
-      const isRetry =
-        serverRetryMatchedRef.current ||
-        Boolean(existingRows?.some((row) => row.id === settlement.id));
-
-      wasIdempotentRetryRef.current = isRetry;
-      setWasIdempotentRetry(isRetry);
-      pendingRequestRef.current = null;
-      if (authenticatedUserId && targetSpaceId) {
-        clearPendingSettlementRecord(authenticatedUserId, targetSpaceId);
-      }
 
       await Promise.all([
         queryClient.invalidateQueries({
@@ -324,32 +430,6 @@ export function useCreateSettlement(
     onError: async (error, variables) => {
       const targetSpaceId =
         normalizeAuthOrSpaceId(variables.space_id) ?? defaultSpaceId;
-
-      const isUncertainFailure =
-        error instanceof SettlementServiceError
-          ? UNCERTAIN_FAILURE_CODES.has(error.code)
-          : true;
-
-      if (isUncertainFailure) {
-        if (pendingRequestRef.current) {
-          const updated: PendingSettlementRecord = {
-            ...pendingRequestRef.current,
-            hadUncertainFailure: true,
-          };
-          pendingRequestRef.current = updated;
-          if (authenticatedUserId && targetSpaceId) {
-            writePendingSettlementRecord(updated);
-          }
-        }
-        return;
-      }
-
-      // Deterministic / terminal error (including REPLAYED_REVERSED_SETTLEMENT,
-      // IDEMPOTENCY_CONFLICT, OVERPAYMENT, etc.): clear pending idempotency record.
-      pendingRequestRef.current = null;
-      if (authenticatedUserId && targetSpaceId) {
-        clearPendingSettlementRecord(authenticatedUserId, targetSpaceId);
-      }
 
       if (
         error instanceof SettlementServiceError &&
