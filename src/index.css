@@ -26,6 +26,33 @@
   * {
     border-color: #263241;
   }
+
+  input[type="date"] {
+    color-scheme: dark;
+  }
+
+  input[type="date"]::-webkit-calendar-picker-indicator {
+    cursor: pointer;
+    opacity: 0.9;
+    padding: 4px;
+    margin-right: -4px;
+    border-radius: 6px;
+    transition: opacity 0.15s ease, background-color 0.15s ease;
+  }
+
+  input[type="date"]::-webkit-calendar-picker-indicator:hover {
+    opacity: 1;
+    background-color: rgba(243, 246, 250, 0.1);
+  }
+
+  input[type="date"]:focus::-webkit-calendar-picker-indicator {
+    opacity: 1;
+  }
+
+  input[type="date"]:disabled::-webkit-calendar-picker-indicator {
+    cursor: not-allowed;
+    opacity: 0.75;
+  }
 }
 
 .tabular-nums {

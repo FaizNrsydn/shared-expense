@@ -62,6 +62,9 @@ BEGIN
     (v_exp_id, v_user_a, 50000),
     (v_exp_id, v_user_b, 50000);
 
+  SET CONSTRAINTS ALL IMMEDIATE;
+  SET CONSTRAINTS ALL DEFERRED;
+
   -- ============================================================================
   -- Test 1: Partial settlement as debtor (User B -> User A, Rp20.000)
   -- ============================================================================

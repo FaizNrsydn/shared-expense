@@ -158,6 +158,9 @@ BEGIN
     (v_exp_deleted, v_user_a, 250000),
     (v_exp_deleted, v_user_b, 250000);
 
+  SET CONSTRAINTS ALL IMMEDIATE;
+  SET CONSTRAINTS ALL DEFERRED;
+
   -- Active Settlement: B -> A 10.000 (Test 8)
   -- Reversed Settlement: B -> A 20.000 -> MUST BE EXCLUDED (Test 7)
   INSERT INTO public.settlements (
@@ -367,6 +370,7 @@ BEGIN
       (v_exp_overflow_2, v_user_b, 2500000000000000);
 
     SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
 
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user_a::text, 'role', 'authenticated')::text, true);
     PERFORM set_config('request.jwt.claim.sub', v_user_a::text, true);

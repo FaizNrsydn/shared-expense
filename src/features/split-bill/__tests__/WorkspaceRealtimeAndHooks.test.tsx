@@ -954,4 +954,201 @@ describe('Phase 3 Stage 3B — WorkspaceRealtimeProvider & useNetBalance', () =>
       queryKey: ['reports'],
     });
   });
+
+  it('normalizes whitespace-padded spaceId and stays IDLE for blank spaceId', () => {
+    const client = createTestQueryClient();
+    const authValue = createAuthValue(USER_A);
+
+    function ContextProbe() {
+      const realtime = useWorkspaceRealtimeStatus();
+      return (
+        <div>
+          <span data-testid="ctx-space">{realtime.spaceId ?? 'none'}</span>
+          <span data-testid="ctx-status">{realtime.status}</span>
+          <span data-testid="ctx-managed">{String(realtime.isRealtimeManaged)}</span>
+        </div>
+      );
+    }
+
+    const { getByTestId, rerender } = render(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={authValue}>
+          <WorkspaceRealtimeProvider spaceId="   ">
+            <ContextProbe />
+          </WorkspaceRealtimeProvider>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(mockChannelFn).not.toHaveBeenCalled();
+    expect(getByTestId('ctx-space').textContent).toBe('none');
+    expect(getByTestId('ctx-status').textContent).toBe('IDLE');
+    expect(getByTestId('ctx-managed').textContent).toBe('false');
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={authValue}>
+          <WorkspaceRealtimeProvider spaceId={`  ${SPACE_A}  `}>
+            <ContextProbe />
+          </WorkspaceRealtimeProvider>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(mockChannelFn).toHaveBeenCalledTimes(1);
+    expect(mockChannelFn).toHaveBeenCalledWith(`workspace-realtime:${SPACE_A}`);
+    expect(getByTestId('ctx-space').textContent).toBe(SPACE_A);
+    expect(getByTestId('ctx-managed').textContent).toBe('true');
+  });
+
+  it('cleans up channel and pending timers on user switch and ignores stale generation callbacks', async () => {
+    vi.useFakeTimers();
+
+    const client = createTestQueryClient();
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries');
+
+    function StatusProbe() {
+      const realtime = useWorkspaceRealtimeStatus();
+      return (
+        <div>
+          <span data-testid="user-rt-status">{realtime.status}</span>
+          <span data-testid="user-rt-managed">{String(realtime.isRealtimeManaged)}</span>
+        </div>
+      );
+    }
+
+    const { getByTestId, rerender } = render(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={createAuthValue(USER_A)}>
+          <WorkspaceRealtimeProvider spaceId={SPACE_A} debounceMs={100}>
+            <StatusProbe />
+          </WorkspaceRealtimeProvider>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(channelRegistry).toHaveLength(1);
+    const staleRecord = channelRegistry[0];
+
+    // Queue pending debounce invalidation before switching user
+    act(() => {
+      staleRecord.subscribeCallbacks[0]('SUBSCRIBED');
+      emitExpenseChange(staleRecord, 'INSERT', SPACE_A, 'exp-before-switch');
+    });
+
+    // Switch authenticated user USER_A -> USER_B
+    rerender(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={createAuthValue(USER_B)}>
+          <WorkspaceRealtimeProvider spaceId={SPACE_A} debounceMs={100}>
+            <StatusProbe />
+          </WorkspaceRealtimeProvider>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(mockRemoveChannelFn).toHaveBeenCalledWith(staleRecord.channelObj);
+    expect(channelRegistry).toHaveLength(2);
+    expect(getByTestId('user-rt-status').textContent).toBe('CONNECTING');
+
+    // Old generation debounce timer and callbacks must not affect new generation
+    act(() => {
+      staleRecord.subscribeCallbacks[0]('CHANNEL_ERROR');
+      emitExpenseChange(staleRecord, 'INSERT', SPACE_A, 'exp-stale-gen');
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_500);
+    });
+
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(getByTestId('user-rt-status').textContent).toBe('CONNECTING');
+    expect(channelRegistry).toHaveLength(2);
+
+    // Switching to unauthenticated clears active channel and returns IDLE
+    const secondChannel = channelRegistry[1].channelObj;
+    rerender(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={createAuthValue(null)}>
+          <WorkspaceRealtimeProvider spaceId={SPACE_A} debounceMs={100}>
+            <StatusProbe />
+          </WorkspaceRealtimeProvider>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(mockRemoveChannelFn).toHaveBeenCalledWith(secondChannel);
+    expect(getByTestId('user-rt-status').textContent).toBe('IDLE');
+    expect(getByTestId('user-rt-managed').textContent).toBe('false');
+  });
+
+  it('handles CLOSED after SUBSCRIBED with exponential backoff without duplicate channels and clears timers on unmount', async () => {
+    vi.useFakeTimers();
+
+    const client = createTestQueryClient();
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries');
+    const authValue = createAuthValue(USER_A);
+
+    function Probe() {
+      const realtime = useWorkspaceRealtimeStatus();
+      return (
+        <div>
+          <span data-testid="closed-status">{realtime.status}</span>
+          <span data-testid="closed-attempt">{realtime.reconnectAttempt}</span>
+        </div>
+      );
+    }
+
+    const { getByTestId, unmount } = render(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={authValue}>
+          <WorkspaceRealtimeProvider spaceId={SPACE_A} debounceMs={100}>
+            <Probe />
+          </WorkspaceRealtimeProvider>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(channelRegistry).toHaveLength(1);
+    act(() => {
+      channelRegistry[0].subscribeCallbacks[0]('SUBSCRIBED');
+    });
+    expect(getByTestId('closed-status').textContent).toBe('SUBSCRIBED');
+
+    // Unexpected CLOSED + repeated error while retry timer pending schedules only 1 reconnect
+    act(() => {
+      channelRegistry[0].subscribeCallbacks[0]('CLOSED');
+      channelRegistry[0].subscribeCallbacks[0]('CHANNEL_ERROR');
+    });
+    expect(getByTestId('closed-attempt').textContent).toBe('1');
+
+    // First backoff: 2000ms
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_999);
+    });
+    expect(channelRegistry).toHaveLength(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(channelRegistry).toHaveLength(2);
+    expect(channelRegistry.length - mockRemoveChannelFn.mock.calls.length).toBe(1);
+
+    // Second failure -> 4000ms backoff, then unmount before timer fires
+    act(() => {
+      channelRegistry[1].subscribeCallbacks[0]('CLOSED');
+      emitExpenseChange(channelRegistry[1], 'INSERT', SPACE_A, 'exp-pending-unmount');
+    });
+    expect(getByTestId('closed-attempt').textContent).toBe('2');
+
+    unmount();
+    expect(mockRemoveChannelFn).toHaveBeenCalledWith(channelRegistry[1].channelObj);
+
+    // Advancing past both debounce (100ms) and reconnect (4000ms) creates no channel or invalidation
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(channelRegistry).toHaveLength(2);
+    expect(invalidateSpy).not.toHaveBeenCalled();
+  });
 });

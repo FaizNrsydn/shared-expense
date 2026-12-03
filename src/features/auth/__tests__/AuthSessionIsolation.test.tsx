@@ -100,6 +100,7 @@ function SessionProbe() {
   return (
     <div>
       <span data-testid="current-user-id">{auth?.user?.id ?? 'none'}</span>
+      <span data-testid="has-session">{String(Boolean(auth?.session))}</span>
       <button type="button" onClick={() => void auth?.signOut()}>
         Logout
       </button>
@@ -183,6 +184,37 @@ describe('Auth Session Isolation — Phase 6B Stage 2', () => {
     clearPendingSettlementRecord(USER_A, spaceOther);
   });
 
+  it('establishes and retains session on SIGNED_IN from unauthenticated state and unsubscribes on unmount', async () => {
+    mockGetSession.mockResolvedValueOnce({
+      data: { session: null },
+    });
+
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <SessionProbe />
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('current-user-id')).toHaveTextContent('none');
+      expect(screen.getByTestId('has-session')).toHaveTextContent('false');
+    });
+
+    await act(async () => {
+      authState.listener?.('SIGNED_IN', {
+        user: { id: USER_A, email: 'usera@example.com' },
+      });
+    });
+
+    expect(screen.getByTestId('current-user-id')).toHaveTextContent(USER_A);
+    expect(screen.getByTestId('has-session')).toHaveTextContent('true');
+
+    unmount();
+    expect(mockUnsubscribe).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves User A uncertain settlement across direct SIGNED_IN switch to User B, blocks User B reuse, and reconciles when User A logs back in', async () => {
     const paymentPayload = {
       from_user_id: USER_A,
@@ -198,7 +230,17 @@ describe('Auth Session Isolation — Phase 6B Stage 2', () => {
     }
 
     queryClient.setQueryData(['workspace', 'current'], { id: SPACE_ID });
+    queryClient.setQueryData(['workspace', USER_A], { space: { id: SPACE_ID } });
     queryClient.setQueryData(['reports', SPACE_ID], { total: 500_000 });
+
+    const resolvedSpaceOther = '55555555-5555-4555-8555-555555555555';
+    writePendingSettlementRecord({
+      userId: USER_A,
+      spaceId: resolvedSpaceOther,
+      actionSignature: 'resolved-before-switch',
+      clientRequestId: 'req-resolved-before-switch',
+      hadUncertainFailure: false,
+    });
 
     mockCreateSettlement.mockRejectedValueOnce(
       new SettlementServiceError('Network failed', 'NETWORK_ERROR'),
@@ -248,6 +290,9 @@ describe('Auth Session Isolation — Phase 6B Stage 2', () => {
     expect(queryClient.getQueryData(['workspace', 'current'])).toEqual({
       id: SPACE_ID,
     });
+    expect(queryClient.getQueryData(['workspace', USER_A])).toEqual({
+      space: { id: SPACE_ID },
+    });
     expect(queryClient.getQueryData(['reports', SPACE_ID])).toEqual({
       total: 500_000,
     });
@@ -266,6 +311,7 @@ describe('Auth Session Isolation — Phase 6B Stage 2', () => {
     });
 
     expect(queryClient.getQueryData(['workspace', 'current'])).toBeUndefined();
+    expect(queryClient.getQueryData(['workspace', USER_A])).toBeUndefined();
     expect(queryClient.getQueryData(['reports', SPACE_ID])).toBeUndefined();
     expect(mockRemoveChannel).toHaveBeenCalled();
 
@@ -274,8 +320,20 @@ describe('Auth Session Isolation — Phase 6B Stage 2', () => {
     });
     expect(mockUnsubscribe).not.toHaveBeenCalled();
 
-    // User A's uncertain pending settlement stays intact in sessionStorage and User B cannot read/reuse it
+    // Resolved User A record is removed on account switch, while uncertain User A record stays intact
+    expect(
+      window.sessionStorage.getItem(
+        getPendingSettlementStorageKey(USER_A, resolvedSpaceOther),
+      ),
+    ).toBeNull();
     expect(window.sessionStorage.getItem(userAKey)).toBe(storedBeforeSwitchRaw);
+    expect(readPendingSettlementRecord(USER_A, SPACE_ID)).toEqual({
+      userId: USER_A,
+      spaceId: SPACE_ID,
+      actionSignature: storedBeforeSwitch.actionSignature,
+      clientRequestId: userAReqId,
+      hadUncertainFailure: true,
+    });
     expect(readPendingSettlementRecord(USER_B, SPACE_ID)).toBeNull();
 
     const userBRow: SettlementRow = {

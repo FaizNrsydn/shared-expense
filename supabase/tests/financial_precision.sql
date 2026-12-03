@@ -92,6 +92,7 @@ BEGIN
       );
 
     SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
 
     IF v_exp_max.total_amount IS DISTINCT FROM v_max_safe_js THEN
       RAISE EXCEPTION 'FAIL Test 1a: expected %, got %', v_max_safe_js, v_exp_max.total_amount;
@@ -284,6 +285,9 @@ BEGIN
     PERFORM set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000001', true);
     SET LOCAL ROLE authenticated;
 
+    -- Ensure deferrable share-integrity triggers are in DEFERRED mode during create_expense()
+    SET CONSTRAINTS ALL DEFERRED;
+
     PERFORM public.create_expense(
       v_space_agg_id,
       'Half Max 1',
@@ -315,6 +319,7 @@ BEGIN
     );
 
     SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
 
     -- Test 5 & 7a: Aggregate balance overflow & negative net_balance < -9007199254740991
     BEGIN

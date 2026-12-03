@@ -81,6 +81,7 @@ BEGIN
   VALUES (v_exp_id, v_other_u1, 499500), (v_exp_id, v_other_u2, 499500);
 
   SET CONSTRAINTS ALL IMMEDIATE;
+  SET CONSTRAINTS ALL DEFERRED;
 
   -- ============================================================================
   -- Test 1: Empty workspace returns zeroed report & 6-month trend
@@ -170,6 +171,7 @@ BEGIN
   VALUES (v_exp_id, v_user_a, 250000), (v_exp_id, v_user_b, 250000);
 
   SET CONSTRAINTS ALL IMMEDIATE;
+  SET CONSTRAINTS ALL DEFERRED;
 
   -- Settlement A: active in 2026-01 WIB early morning (2025-12-31 17:30 UTC = 2026-01-01 00:30+07)
   INSERT INTO public.settlements (
@@ -326,6 +328,7 @@ BEGIN
     -- Flush 0005 deferred integrity trigger as superuser: confirms 0005 checks shares/members only
     -- and does not block direct cross-workspace category_id; 0008 RPC guard rejects it below.
     SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
 
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user_a::text, 'role', 'authenticated')::text, true);
     PERFORM set_config('request.jwt.claim.sub', v_user_a::text, true);
@@ -343,6 +346,7 @@ BEGIN
     RESET ROLE;
     DELETE FROM public.expenses WHERE id = v_exp_id;
     SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
     RAISE NOTICE 'PASS Test 3: Workspace category isolation enforced strictly';
   EXCEPTION WHEN OTHERS THEN
     RESET ROLE;
@@ -420,6 +424,7 @@ BEGIN
     VALUES (v_exp_id, v_user_a, 2500000000000000), (v_exp_id, v_user_b, 2500000000000000);
 
     SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
 
     INSERT INTO public.expenses (
       space_id, title, total_amount, expense_date, category_id,
@@ -435,6 +440,7 @@ BEGIN
     VALUES (v_exp_id, v_user_a, 2500000000000000), (v_exp_id, v_user_b, 2500000000000000);
 
     SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
 
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user_a::text, 'role', 'authenticated')::text, true);
     PERFORM set_config('request.jwt.claim.sub', v_user_a::text, true);

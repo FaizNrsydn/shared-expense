@@ -1,5 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthContext, type AuthContextValue } from '../AuthProvider';
@@ -19,6 +19,16 @@ vi.mock('@/features/workspace/workspaceService', () => ({
   fetchCurrentWorkspace: (...args: unknown[]) =>
     mockFetchCurrentWorkspace(...args),
 }));
+
+function LoginProbe() {
+  const location = useLocation();
+  return (
+    <div>
+      <span>Login Screen</span>
+      <span data-testid="login-search">{location.search}</span>
+    </div>
+  );
+}
 
 function renderWithState(
   initialPath: string,
@@ -44,7 +54,7 @@ function renderWithState(
         <AuthContext.Provider value={authValue}>
           <MemoryRouter initialEntries={[initialPath]}>
             <Routes>
-              <Route path="/login" element={<div>Login Screen</div>} />
+              <Route path="/login" element={<LoginProbe />} />
               <Route element={<AuthRoute />}>
                 <Route element={<OnboardingRoute />}>
                   <Route path="/onboarding" element={<div>Onboarding Screen</div>} />
@@ -83,6 +93,9 @@ describe('Phase 1 RouteGuards & Workspace Routing', () => {
   it('redirects unauthenticated users to login screen', async () => {
     renderWithState('/dashboard', { user: null, session: null });
     expect(await screen.findByText('Login Screen')).toBeInTheDocument();
+    expect(screen.getByTestId('login-search')).toHaveTextContent(
+      '?redirect=%2Fdashboard',
+    );
   });
 
   it('redirects authenticated user without workspace to onboarding', async () => {
@@ -198,5 +211,28 @@ describe('Phase 1 RouteGuards & Workspace Routing', () => {
       ).toBeInTheDocument();
     });
     expect(screen.getAllByText(/Budi/).length).toBeGreaterThan(0);
+  });
+
+  it('blocks dashboard access and renders WorkspaceErrorScreen when workspace lookup fails (e.g. non-member access denied)', async () => {
+    mockFetchCurrentWorkspace.mockRejectedValue(
+      new Error('Anda tidak memiliki akses ke workspace ini.'),
+    );
+
+    renderWithState('/dashboard', {
+      user: { id: 'user-outsider', email: 'outsider@example.com' } as never,
+      session: { access_token: 'tok' } as never,
+    });
+
+    expect(
+      await screen.findByText('Gagal Memuat Workspace'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Anda tidak memiliki akses ke workspace ini.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Workspace Siap Digunakan (2/2 Anggota)'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Coba Lagi' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Logout' })).toBeInTheDocument();
   });
 });

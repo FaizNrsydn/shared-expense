@@ -222,4 +222,78 @@ describe('Phase 6B Tahap 3 — Expense Service Precision Validation', () => {
     expect(deleteErr).toBeInstanceOf(ExpenseServiceError);
     expect((deleteErr as ExpenseServiceError).code).toBe('UNSAFE_AMOUNT');
   });
+
+  it('enforces workspace-scoped active expense queries and maps authorization, category, and already-deleted RPC errors safely', async () => {
+    const chain = makeQueryChain({ data: [], error: null });
+    mockFrom.mockReturnValueOnce(chain);
+    await fetchWorkspaceExpenses(SPACE_ID);
+    expect(chain.eq).toHaveBeenCalledWith('space_id', SPACE_ID);
+    expect(chain.is).toHaveBeenCalledWith('deleted_at', null);
+
+    // Non-member / unauthorized rejection on create, update, softDelete
+    for (const action of [
+      () =>
+        createExpense({
+          space_id: SPACE_ID,
+          title: 'Intruder',
+          total_amount: 50_000,
+          expense_date: '2026-12-01',
+          category_id: CAT_ID,
+          paid_by_user_id: USER_A,
+          split_mode: 'equal',
+        }),
+      () =>
+        updateExpense({
+          expense_id: EXP_ID,
+          title: 'Intruder Edit',
+          total_amount: 50_000,
+          expense_date: '2026-12-01',
+          category_id: CAT_ID,
+          paid_by_user_id: USER_A,
+          split_mode: 'equal',
+        }),
+      () => softDeleteExpense(EXP_ID),
+    ]) {
+      mockRpc.mockResolvedValueOnce({
+        data: null,
+        error: {
+          message: 'Access denied: user is not a member of this workspace',
+          code: '42501',
+        },
+      });
+      await expect(action()).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    }
+
+    // Foreign or inactive category rejection mapped to VALIDATION_ERROR
+    mockRpc.mockResolvedValueOnce({
+      data: null,
+      error: { message: 'Category not found or inactive in this workspace' },
+    });
+    await expect(
+      createExpense({
+        space_id: SPACE_ID,
+        title: 'Foreign Cat',
+        total_amount: 25_000,
+        expense_date: '2026-12-01',
+        category_id: CAT_ID,
+        paid_by_user_id: USER_A,
+        split_mode: 'equal',
+      }),
+    ).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      message: 'Kategori tidak ditemukan atau sudah tidak aktif di workspace ini.',
+    });
+
+    // Double soft-delete mapped to CONFLICT without leaking raw DB message
+    mockRpc.mockResolvedValueOnce({
+      data: null,
+      error: { message: 'Expense has already been deleted' },
+    });
+    await expect(softDeleteExpense(EXP_ID)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Pengeluaran sudah dihapus dan tidak dapat diubah.',
+    });
+  });
 });
