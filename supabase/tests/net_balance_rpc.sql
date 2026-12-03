@@ -331,7 +331,9 @@ BEGIN
   END;
 
   -- ============================================================================
-  -- Test 10: Aggregation exceeding BIGINT bounds raises explicit exception
+  -- Test 10: Aggregation exceeding safe integer / BIGINT bounds raises explicit exception
+  -- Uses two valid individual expenses (5,000,000,000,000,000 each <= 9007199254740991)
+  -- whose aggregate (10,000,000,000,000,000) exceeds JS safe integer cap 9007199254740991.
   -- ============================================================================
   BEGIN
     INSERT INTO public.expenses (
@@ -339,30 +341,30 @@ BEGIN
       paid_by_user_id, split_mode, created_by, updated_by
     )
     VALUES (
-      v_space_id, 'Overflow 1', 5000000000000000000, DATE '2026-12-02', v_cat_id,
+      v_space_id, 'Overflow 1', 5000000000000000, DATE '2026-12-02', v_cat_id,
       v_user_a, 'equal', v_user_a, v_user_a
     )
     RETURNING id INTO v_exp_overflow_1;
 
     INSERT INTO public.expense_shares (expense_id, user_id, share_amount)
     VALUES
-      (v_exp_overflow_1, v_user_a, 2500000000000000000),
-      (v_exp_overflow_1, v_user_b, 2500000000000000000);
+      (v_exp_overflow_1, v_user_a, 2500000000000000),
+      (v_exp_overflow_1, v_user_b, 2500000000000000);
 
     INSERT INTO public.expenses (
       space_id, title, total_amount, expense_date, category_id,
       paid_by_user_id, split_mode, created_by, updated_by
     )
     VALUES (
-      v_space_id, 'Overflow 2', 5000000000000000000, DATE '2026-12-02', v_cat_id,
+      v_space_id, 'Overflow 2', 5000000000000000, DATE '2026-12-02', v_cat_id,
       v_user_a, 'equal', v_user_a, v_user_a
     )
     RETURNING id INTO v_exp_overflow_2;
 
     INSERT INTO public.expense_shares (expense_id, user_id, share_amount)
     VALUES
-      (v_exp_overflow_2, v_user_a, 2500000000000000000),
-      (v_exp_overflow_2, v_user_b, 2500000000000000000);
+      (v_exp_overflow_2, v_user_a, 2500000000000000),
+      (v_exp_overflow_2, v_user_b, 2500000000000000);
 
     SET CONSTRAINTS ALL IMMEDIATE;
 

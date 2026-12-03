@@ -401,7 +401,9 @@ BEGIN
   END;
 
   -- ============================================================================
-  -- Test 5: BIGINT aggregation overflow protection in monthly report
+  -- Test 5: Safe integer / BIGINT aggregation overflow protection in monthly report
+  -- Uses two valid individual expenses (5,000,000,000,000,000 each <= 9007199254740991)
+  -- in 2026-06 whose aggregate (10,000,000,000,000,000) exceeds JS safe integer cap 9007199254740991.
   -- ============================================================================
   BEGIN
     INSERT INTO public.expenses (
@@ -409,13 +411,13 @@ BEGIN
       paid_by_user_id, split_mode, created_by, updated_by
     )
     VALUES (
-      v_space_id, 'Huge 1', 5000000000000000000, DATE '2026-06-01', v_cat_food,
+      v_space_id, 'Huge 1', 5000000000000000, DATE '2026-06-01', v_cat_food,
       v_user_a, 'equal', v_user_a, v_user_a
     )
     RETURNING id INTO v_exp_id;
 
     INSERT INTO public.expense_shares (expense_id, user_id, share_amount)
-    VALUES (v_exp_id, v_user_a, 2500000000000000000), (v_exp_id, v_user_b, 2500000000000000000);
+    VALUES (v_exp_id, v_user_a, 2500000000000000), (v_exp_id, v_user_b, 2500000000000000);
 
     SET CONSTRAINTS ALL IMMEDIATE;
 
@@ -424,13 +426,13 @@ BEGIN
       paid_by_user_id, split_mode, created_by, updated_by
     )
     VALUES (
-      v_space_id, 'Huge 2', 5000000000000000000, DATE '2026-06-02', v_cat_food,
+      v_space_id, 'Huge 2', 5000000000000000, DATE '2026-06-02', v_cat_food,
       v_user_b, 'equal', v_user_b, v_user_b
     )
     RETURNING id INTO v_exp_id;
 
     INSERT INTO public.expense_shares (expense_id, user_id, share_amount)
-    VALUES (v_exp_id, v_user_a, 2500000000000000000), (v_exp_id, v_user_b, 2500000000000000000);
+    VALUES (v_exp_id, v_user_a, 2500000000000000), (v_exp_id, v_user_b, 2500000000000000);
 
     SET CONSTRAINTS ALL IMMEDIATE;
 
