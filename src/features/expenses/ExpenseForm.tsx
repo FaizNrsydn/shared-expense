@@ -44,6 +44,13 @@ interface ExpenseFormProps {
   onSubmitPayload: (payload: SubmittedExpensePayload) => Promise<void>;
 }
 
+function toSafeNonNegativeBigInt(value: number | null): bigint | null {
+  if (value === null || !Number.isSafeInteger(value) || value < 0) {
+    return null;
+  }
+  return BigInt(value);
+}
+
 export function ExpenseForm({
   workspace,
   categories,
@@ -134,8 +141,11 @@ export function ExpenseForm({
   }, [firstMember, secondMember, parsedTotal]);
 
   const customDiff = useMemo(() => {
-    if (parsedTotal === null) return null;
-    return parsedTotal - ((parsedFirst ?? 0) + (parsedSecond ?? 0));
+    const totalBigInt = toSafeNonNegativeBigInt(parsedTotal);
+    if (totalBigInt === null) return null;
+    const firstBigInt = toSafeNonNegativeBigInt(parsedFirst) ?? 0n;
+    const secondBigInt = toSafeNonNegativeBigInt(parsedSecond) ?? 0n;
+    return totalBigInt - (firstBigInt + secondBigInt);
   }, [parsedTotal, parsedFirst, parsedSecond]);
 
   const handleAmountChange = (
@@ -531,15 +541,15 @@ export function ExpenseForm({
                 {parsedTotal !== null && customDiff !== null && (
                   <div className="flex items-center gap-2 text-xs pt-1">
                     <Info className="h-3.5 w-3.5 shrink-0 text-[#929EAD]" />
-                    {customDiff === 0 ? (
+                    {customDiff === 0n ? (
                       <span className="text-[#22C58B] font-medium">
                         Total pembagian sesuai ({formatIDR(parsedTotal)}).
                       </span>
                     ) : (
                       <span className="text-[#F16B75] font-medium tabular-nums">
-                        {customDiff > 0
+                        {customDiff > 0n
                           ? `Kurang ${formatIDR(customDiff)} dari total pengeluaran.`
-                          : `Kelebihan ${formatIDR(Math.abs(customDiff))} dari total pengeluaran.`}
+                          : `Kelebihan ${formatIDR(-customDiff)} dari total pengeluaran.`}
                       </span>
                     )}
                   </div>

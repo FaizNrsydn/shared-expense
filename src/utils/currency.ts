@@ -3,10 +3,15 @@ const idrIntegerFormatter = new Intl.NumberFormat('id-ID', {
 });
 
 /**
- * Formats a whole IDR integer into `Rp100.000` (or `-Rp100.000` if negative)
- * without decimal digits, matching PRD Section 9.3.
+ * Formats a whole IDR integer (number or bigint) into `Rp100.000` (or `-Rp100.000`
+ * if negative) without decimal digits, matching PRD Section 9.3.
  */
-export function formatIDR(amount: number): string {
+export function formatIDR(amount: number | bigint): string {
+  if (typeof amount === 'bigint') {
+    const abs = amount < 0n ? -amount : amount;
+    const absFormatted = idrIntegerFormatter.format(abs);
+    return amount < 0n ? `-Rp${absFormatted}` : `Rp${absFormatted}`;
+  }
   if (!Number.isFinite(amount)) {
     return 'Rp0';
   }

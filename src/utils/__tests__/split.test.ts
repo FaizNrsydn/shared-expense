@@ -8,11 +8,18 @@ import { formatExpenseDate } from '../date';
 import { calculateExpenseShares, validateCustomShares } from '../split';
 
 describe('Currency & Date Utilities', () => {
-  it('formats IDR integers without decimals including MAX_SAFE_INTEGER', () => {
+  it('formats IDR integers without decimals including MAX_SAFE_INTEGER and bigint beyond MAX_SAFE_INTEGER', () => {
     expect(formatIDR(100000)).toBe('Rp100.000');
     expect(formatIDR(0)).toBe('Rp0');
     expect(formatIDR(-30000)).toBe('-Rp30.000');
     expect(formatIDR(9_007_199_254_740_991)).toBe('Rp9.007.199.254.740.991');
+    expect(formatIDR(18_014_398_509_481_981n)).toBe(
+      'Rp18.014.398.509.481.981',
+    );
+    expect(formatIDR(-18_014_398_509_481_981n)).toBe(
+      '-Rp18.014.398.509.481.981',
+    );
+    expect(formatIDR(0n)).toBe('Rp0');
   });
 
   it('parses formatted IDR strings into whole safe integers and rejects unsafe overflow', () => {

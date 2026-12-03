@@ -846,4 +846,232 @@ describe('Phase 3 Stage 3C — Dashboard & Split Bill UI', () => {
       ).toHaveTextContent('Rp100.000');
     });
   });
+
+  describe('Stage 2.5C Regression — Settlements Reconciliation, Odd Split, Error Recovery & Workspace Isolation', () => {
+    it('renders odd equal split, zero-share custom split, active settlement reconciliation note, and updates via settlements Realtime INSERT/UPDATE', async () => {
+      mockFetchWorkspaceBalance
+        .mockResolvedValueOnce([
+          {
+            user_id: USER_A,
+            display_name: 'Andi',
+            role: 'owner',
+            total_paid: 149_999,
+            total_shares: 49_999,
+            settlements_sent: 0,
+            settlements_received: 30_000,
+            net_balance: 70_000,
+            balance_status: 'creditor',
+          },
+          {
+            user_id: USER_B,
+            display_name: 'Budi',
+            role: 'member',
+            total_paid: 0,
+            total_shares: 100_000,
+            settlements_sent: 30_000,
+            settlements_received: 0,
+            net_balance: -70_000,
+            balance_status: 'debtor',
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            user_id: USER_A,
+            display_name: 'Andi',
+            role: 'owner',
+            total_paid: 149_999,
+            total_shares: 49_999,
+            settlements_sent: 0,
+            settlements_received: 100_000,
+            net_balance: 0,
+            balance_status: 'settled',
+          },
+          {
+            user_id: USER_B,
+            display_name: 'Budi',
+            role: 'member',
+            total_paid: 0,
+            total_shares: 100_000,
+            settlements_sent: 100_000,
+            settlements_received: 0,
+            net_balance: 0,
+            balance_status: 'settled',
+          },
+        ]);
+
+      const splitExpenses: ExpenseWithDetails[] = [
+        makeExpense({
+          id: 'exp-odd',
+          title: 'Belanja Ganjil',
+          totalAmount: 99_999,
+          expenseDate: `${CURRENT_YM}-01`,
+          createdAt: `${CURRENT_YM}-01T10:00:00Z`,
+          paidByUserId: USER_A,
+          shareOwner: 49_999,
+          shareMember: 50_000,
+          splitMode: 'equal',
+        }),
+        makeExpense({
+          id: 'exp-zero-share',
+          title: 'Titip Budi Penuh',
+          totalAmount: 50_000,
+          expenseDate: `${CURRENT_YM}-02`,
+          createdAt: `${CURRENT_YM}-02T10:00:00Z`,
+          paidByUserId: USER_A,
+          shareOwner: 0,
+          shareMember: 50_000,
+          splitMode: 'custom',
+        }),
+      ];
+      mockFetchWorkspaceExpenses.mockResolvedValue(splitExpenses);
+
+      renderWorkspaceRoute('/split-bill', 'A', { withRealtime: true });
+
+      expect(await screen.findByText('YOU ARE OWED')).toBeInTheDocument();
+      expect(screen.getByTestId('hero-balance-amount')).toHaveTextContent(
+        'Rp70.000',
+      );
+      expect(
+        screen.getByText(/Porsi Andi: Rp49\.999 • Porsi Budi: Rp50\.000/),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(/Porsi Andi: Rp0 • Porsi Budi: Rp50\.000/),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText('Catatan Rekonsiliasi Settlement Aktif'),
+      ).toBeInTheDocument();
+
+      // Emit settlements INSERT Realtime event reaching full settlement
+      const settleInsert = channelRegistry[0].onFilters.find(
+        (f) =>
+          f.filterConfig.table === 'settlements' &&
+          f.filterConfig.event === 'INSERT',
+      );
+      expect(settleInsert).toBeDefined();
+
+      act(() => {
+        channelRegistry[0].subscribeCallbacks[0]('SUBSCRIBED');
+        settleInsert?.handler({
+          eventType: 'INSERT',
+          schema: 'public',
+          table: 'settlements',
+          new: { id: 'settle-full', space_id: SPACE_ID, status: 'active' },
+          old: {},
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('ALL SETTLED')).toBeInTheDocument();
+      });
+      expect(screen.getByTestId('hero-balance-amount')).toHaveTextContent(
+        'Rp0',
+      );
+    });
+
+    it('renders SplitBillPage empty and error retry states without leaking stale Rp0 and isolates Space A from Space B', async () => {
+      const user = userEvent.setup();
+
+      mockFetchWorkspaceBalance
+        .mockRejectedValueOnce(new Error('Saldo gagal dimuat.'))
+        .mockResolvedValueOnce(makeBalances(0, 0, 0, 0));
+      mockFetchWorkspaceExpenses
+        .mockRejectedValueOnce(new Error('Timeline gagal dimuat.'))
+        .mockResolvedValueOnce([]);
+
+      const firstView = renderWorkspaceRoute('/split-bill', 'A');
+
+      expect(
+        await screen.findByTestId('member-balance-error'),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId('timeline-error')).toBeInTheDocument();
+      expect(screen.getAllByText('Saldo gagal dimuat.')).toHaveLength(2);
+      expect(screen.getByText('Timeline gagal dimuat.')).toBeInTheDocument();
+
+      await user.click(
+        within(screen.getByTestId('balance-hero-error')).getByRole('button', {
+          name: /Coba Lagi/i,
+        }),
+      );
+      await user.click(
+        within(screen.getByTestId('timeline-error')).getByRole('button', {
+          name: /Coba Lagi/i,
+        }),
+      );
+
+      expect(
+        await screen.findByText('Belum ada kontribusi pengeluaran'),
+      ).toBeInTheDocument();
+      expect(screen.getByText('ALL SETTLED')).toBeInTheDocument();
+      firstView.unmount();
+
+      // Workspace B isolation: pre-seeded Space A data never leaks into Space B SplitBillPage
+      const spaceBId = '99999999-9999-4999-8999-999999999999';
+      const workspaceB: WorkspaceContextData = {
+        ...makeWorkspace('A'),
+        space: {
+          ...makeWorkspace('A').space,
+          id: spaceBId,
+          name: 'Workspace B',
+        },
+      };
+
+      const isolatedClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      isolatedClient.setQueryData(
+        ['net-balance', SPACE_ID],
+        makeBalances(500_000, 250_000, 0, 250_000),
+      );
+      isolatedClient.setQueryData(['expenses', SPACE_ID], [
+        makeExpense({
+          id: 'exp-space-a-only',
+          title: 'Transaksi Rahasia Space A',
+          totalAmount: 500_000,
+          expenseDate: `${CURRENT_YM}-04`,
+          createdAt: `${CURRENT_YM}-04T10:00:00Z`,
+          paidByUserId: USER_A,
+          shareOwner: 250_000,
+          shareMember: 250_000,
+        }),
+      ]);
+
+      mockFetchWorkspaceBalance.mockResolvedValueOnce(makeBalances(0, 0, 0, 0));
+      mockFetchWorkspaceExpenses.mockResolvedValueOnce([]);
+
+      render(
+        <QueryClientProvider client={isolatedClient}>
+          <ToastProvider>
+            <AuthContext.Provider
+              value={{
+                session: { access_token: 'tok' } as never,
+                user: { id: USER_A, email: 'andi@example.com' } as never,
+                isLoading: false,
+                isPasswordRecovery: false,
+                clearPasswordRecovery: vi.fn(),
+                signOut: vi.fn().mockResolvedValue(undefined),
+              }}
+            >
+              <MemoryRouter initialEntries={['/split-bill']}>
+                <Routes>
+                  <Route element={<Outlet context={workspaceB} />}>
+                    <Route path="/split-bill" element={<SplitBillPage />} />
+                  </Route>
+                </Routes>
+              </MemoryRouter>
+            </AuthContext.Provider>
+          </ToastProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText('ALL SETTLED')).toBeInTheDocument();
+      expect(screen.getByTestId('hero-balance-amount')).toHaveTextContent(
+        'Rp0',
+      );
+      expect(
+        screen.queryByText('Transaksi Rahasia Space A'),
+      ).not.toBeInTheDocument();
+      expect(mockFetchWorkspaceBalance).toHaveBeenLastCalledWith(spaceBId);
+      expect(mockFetchWorkspaceExpenses).toHaveBeenLastCalledWith(spaceBId);
+    });
+  });
 });

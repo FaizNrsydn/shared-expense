@@ -953,4 +953,105 @@ describe('Phase 2 Expense Management', () => {
     ).toBeInTheDocument();
     expect(screen.queryByText('Rahasia Space A')).not.toBeInTheDocument();
   });
+
+  it('computes customDiff live preview accurately with BigInt across normal, near-MAX_SAFE_INTEGER, >MAX_SAFE_INTEGER sums, and empty/incomplete inputs without runtime errors', async () => {
+    const user = userEvent.setup();
+
+    renderWithProviders(
+      <ExpenseForm
+        workspace={sampleWorkspace}
+        categories={sampleCategories}
+        activeSettlementCount={0}
+        submitLabel="Simpan Pengeluaran"
+        isSubmitting={false}
+        serverError={null}
+        onCancel={vi.fn()}
+        onSubmitPayload={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const totalInput = screen.getByLabelText(/Nominal \(IDR\)/i);
+    await user.click(screen.getByRole('button', { name: /Custom Split/i }));
+
+    const shareFirstInput = screen.getByLabelText(/Bagian Andi/i);
+    const shareSecondInput = screen.getByLabelText(/Bagian Budi/i);
+
+    // 1. Empty / incomplete inputs render no diff banner and never throw on BigInt parsing
+    expect(
+      screen.queryByText(/dari total pengeluaran|Total pembagian sesuai/i),
+    ).not.toBeInTheDocument();
+
+    await user.type(shareFirstInput, '10000');
+    expect(
+      screen.queryByText(/dari total pengeluaran|Total pembagian sesuai/i),
+    ).not.toBeInTheDocument();
+
+    // Non-numeric or > MAX_SAFE_INTEGER input is sanitized safely without throwing BigInt SyntaxError/RangeError
+    await user.type(totalInput, 'abc');
+    expect(totalInput).toHaveValue('');
+    await user.type(totalInput, '9007199254740992');
+    expect(totalInput).toHaveValue('');
+
+    // 2. Normal amounts: under, over, and exact match
+    await user.clear(shareFirstInput);
+    await user.type(totalInput, '100000');
+    expect(
+      screen.getByText('Kurang Rp100.000 dari total pengeluaran.'),
+    ).toBeInTheDocument();
+
+    await user.type(shareFirstInput, '60000');
+    await user.type(shareSecondInput, '20000');
+    expect(
+      screen.getByText('Kurang Rp20.000 dari total pengeluaran.'),
+    ).toBeInTheDocument();
+
+    await user.clear(shareSecondInput);
+    await user.type(shareSecondInput, '50000');
+    expect(
+      screen.getByText('Kelebihan Rp10.000 dari total pengeluaran.'),
+    ).toBeInTheDocument();
+
+    await user.clear(shareSecondInput);
+    await user.type(shareSecondInput, '40000');
+    expect(
+      screen.getByText('Total pembagian sesuai (Rp100.000).'),
+    ).toBeInTheDocument();
+
+    // 3. Shares near MAX_SAFE_INTEGER (9007199254740991)
+    await user.clear(totalInput);
+    await user.type(totalInput, '9007199254740991');
+    await user.clear(shareFirstInput);
+    await user.type(shareFirstInput, '9007199254740990');
+    await user.clear(shareSecondInput);
+    await user.type(shareSecondInput, '0');
+    expect(
+      screen.getByText('Kurang Rp1 dari total pengeluaran.'),
+    ).toBeInTheDocument();
+
+    await user.clear(shareSecondInput);
+    await user.type(shareSecondInput, '1');
+    expect(
+      screen.getByText('Total pembagian sesuai (Rp9.007.199.254.740.991).'),
+    ).toBeInTheDocument();
+
+    // 4. Sum exceeding MAX_SAFE_INTEGER where Number addition would round (9007199254740991 + 2 => 9007199254740992)
+    await user.clear(shareFirstInput);
+    await user.type(shareFirstInput, '9007199254740991');
+    await user.clear(shareSecondInput);
+    await user.type(shareSecondInput, '2');
+    expect(
+      screen.getByText('Kelebihan Rp2 dari total pengeluaran.'),
+    ).toBeInTheDocument();
+
+    // 5. Extreme share sum (2 * MAX_SAFE_INTEGER vs total = 1) => exact excess 18.014.398.509.481.981
+    await user.clear(totalInput);
+    await user.type(totalInput, '1');
+    await user.clear(shareSecondInput);
+    await user.type(shareSecondInput, '9007199254740991');
+    expect(
+      screen.getByText(
+        'Kelebihan Rp18.014.398.509.481.981 dari total pengeluaran.',
+      ),
+    ).toBeInTheDocument();
+  });
 });

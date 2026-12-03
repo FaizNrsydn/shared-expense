@@ -497,5 +497,86 @@ describe('balanceService — Phase 3 Stage 3A', () => {
         ]),
       ).toThrow(expect.objectContaining({ code: 'UNSAFE_AMOUNT' }));
     });
+
+    it('maps server exceeds BIGINT bounds and invariant violated RPC errors safely and validates settlement components', async () => {
+      mockRpc.mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: 'P0001',
+          message:
+            'Workspace balance calculation exceeds BIGINT bounds (safe integer limit 9007199254740991)',
+        },
+      });
+      await expect(fetchWorkspaceBalance(SPACE_ID)).rejects.toMatchObject({
+        code: 'UNSAFE_AMOUNT',
+      });
+
+      mockRpc.mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: 'P0001',
+          message: 'Workspace Net Balance invariant violated',
+        },
+      });
+      await expect(fetchWorkspaceBalance(SPACE_ID)).rejects.toMatchObject({
+        code: 'INVARIANT_VIOLATION',
+      });
+
+      // Active settlements included in net_balance formula: paid - share + sent - received
+      const settledWithPayments = validateWorkspaceBalanceResponse([
+        {
+          user_id: OWNER_ID,
+          display_name: 'Andi',
+          role: 'owner',
+          total_paid: 100_000,
+          total_shares: 50_000,
+          settlements_sent: 0,
+          settlements_received: 50_000,
+          net_balance: 0,
+          balance_status: 'settled',
+        },
+        {
+          user_id: MEMBER_ID,
+          display_name: 'Budi',
+          role: 'member',
+          total_paid: 0,
+          total_shares: 50_000,
+          settlements_sent: 50_000,
+          settlements_received: 0,
+          net_balance: 0,
+          balance_status: 'settled',
+        },
+      ]);
+      expect(settledWithPayments[0].net_balance).toBe(0);
+      expect(settledWithPayments[1].net_balance).toBe(0);
+
+      // Negative settlements_sent must be rejected
+      expect(() =>
+        validateWorkspaceBalanceResponse([
+          {
+            user_id: OWNER_ID,
+            display_name: 'Andi',
+            role: 'owner',
+            total_paid: 100_000,
+            total_shares: 50_000,
+            settlements_sent: 0,
+            settlements_received: 50_000,
+            net_balance: 0,
+            balance_status: 'settled',
+          },
+          {
+            user_id: MEMBER_ID,
+            display_name: 'Budi',
+            role: 'member',
+            total_paid: 0,
+            total_shares: 50_000,
+            settlements_sent: -1,
+            settlements_received: 0,
+            net_balance: -50_001,
+            balance_status: 'debtor',
+          },
+        ]),
+      ).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
+    });
   });
 });
