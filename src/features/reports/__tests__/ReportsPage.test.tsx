@@ -976,4 +976,110 @@ describe('Phase 5 — Monthly Reporting UI, Filters, Realtime & CSV', () => {
     expect(activeTrendRects).toHaveLength(1);
     expect(activeTrendRects[0]).toHaveAttribute('fill', '#67D0FC');
   });
+
+  it('disables Export CSV during loading/error, renders empty workspace state & N/A badge, and formats negative MoM change without plus sign', async () => {
+    const user = userEvent.setup();
+    let resolvePending!: (val: MonthlyReportData) => void;
+    mockFetchMonthlyReport.mockImplementationOnce(
+      () =>
+        new Promise<MonthlyReportData>((resolve) => {
+          resolvePending = resolve;
+        }),
+    );
+
+    renderReportsPage();
+    expect(screen.getByTestId('reports-loading')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export CSV/i })).toBeDisabled();
+
+    await waitFor(() => expect(resolvePending).toBeTypeOf('function'));
+    await act(async () => {
+      resolvePending(
+        makeReport({
+          year: 2026,
+          month: 3,
+          totalExpense: 0,
+          prevExpense: 0,
+          ownerPaid: 0,
+          memberPaid: 0,
+        }),
+      );
+    });
+
+    await screen.findByTestId('report-total-expense');
+    expect(screen.getByTestId('report-percentage-change')).toHaveTextContent('N/A');
+    expect(
+      screen.getByText(/Belum ada aktivitas pada/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export CSV/i })).toBeEnabled();
+
+    // Error state keeps Export CSV disabled
+    mockFetchMonthlyReport
+      .mockRejectedValueOnce(new Error('Koneksi terputus'))
+      .mockResolvedValueOnce(
+        makeReport({
+          year: 2026,
+          month: 4,
+          totalExpense: 40_000,
+          prevExpense: 100_000,
+          ownerPaid: 40_000,
+          memberPaid: 0,
+        }),
+      );
+
+    await user.selectOptions(
+      screen.getByLabelText(/Pilih bulan laporan/i),
+      '4',
+    );
+
+    expect(await screen.findByTestId('reports-error')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export CSV/i })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /Coba Lagi/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('report-amount-change')).toHaveTextContent(
+        '-Rp60.000',
+      );
+    });
+    expect(screen.getByTestId('report-percentage-change')).toHaveTextContent(
+      '-60%',
+    );
+  });
+
+  it('preserves Number.MAX_SAFE_INTEGER display accuracy and isolates reports when switching between SPACE_A and SPACE_B', async () => {
+    const maxSafe = Number.MAX_SAFE_INTEGER;
+    mockFetchMonthlyReport.mockImplementation(async ({ spaceId }) => {
+      if (spaceId === SPACE_A) {
+        return makeReport({
+          year: 2026,
+          month: 5,
+          totalExpense: maxSafe,
+          prevExpense: 0,
+          ownerPaid: maxSafe,
+          memberPaid: 0,
+        });
+      }
+      return makeReport({
+        year: 2026,
+        month: 5,
+        totalExpense: 25_000,
+        prevExpense: 0,
+        ownerPaid: 10_000,
+        memberPaid: 15_000,
+      });
+    });
+
+    const viewA = renderReportsPage({ spaceId: SPACE_A });
+    expect(
+      await screen.findByTestId('report-total-expense'),
+    ).toHaveTextContent('Rp9.007.199.254.740.991');
+    viewA.unmount();
+
+    renderReportsPage({ spaceId: SPACE_B });
+    expect(
+      await screen.findByTestId('report-total-expense'),
+    ).toHaveTextContent('Rp25.000');
+    expect(
+      screen.queryByText('Rp9.007.199.254.740.991'),
+    ).not.toBeInTheDocument();
+  });
 });

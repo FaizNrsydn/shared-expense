@@ -788,4 +788,320 @@ describe('reportsService & csvExport — Phase 5', () => {
       ),
     ).toThrow(expect.objectContaining({ code: 'UNSAFE_AMOUNT' }));
   });
+
+  it('handles empty workspace zero-state cleanly and produces complete CSV with N/A and empty section markers', () => {
+    const emptyReport = validateMonthlyReportResponse(
+      makeRawReportPayload({
+        overview: {
+          year: 2026,
+          month: 3,
+          year_month: '2026-03',
+          total_expense: 0,
+          transaction_count: 0,
+          previous_total_expense: 0,
+          previous_transaction_count: 0,
+          amount_change: 0,
+        },
+        categories: [],
+        members: [
+          {
+            user_id: USER_A,
+            display_name: 'Andi',
+            role: 'owner',
+            total_paid: 0,
+            paid_count: 0,
+            total_share: 0,
+          },
+          {
+            user_id: USER_B,
+            display_name: 'Budi',
+            role: 'member',
+            total_paid: 0,
+            paid_count: 0,
+            total_share: 0,
+          },
+        ],
+        trend: [
+          { year_month: '2025-10', total_expense: 0, transaction_count: 0 },
+          { year_month: '2025-11', total_expense: 0, transaction_count: 0 },
+          { year_month: '2025-12', total_expense: 0, transaction_count: 0 },
+          { year_month: '2026-01', total_expense: 0, transaction_count: 0 },
+          { year_month: '2026-02', total_expense: 0, transaction_count: 0 },
+          { year_month: '2026-03', total_expense: 0, transaction_count: 0 },
+        ],
+        settlement_summary: {
+          active_total: 0,
+          active_count: 0,
+          reversed_total: 0,
+          reversed_count: 0,
+          period_end_active_total: 0,
+          period_end_active_count: 0,
+        },
+        settlements: [],
+      }),
+      2026,
+      3,
+      6,
+    );
+
+    expect(emptyReport.overview.percentageChange).toBeNull();
+    expect(emptyReport.categories).toEqual([]);
+    expect(emptyReport.members.map((m) => m.contributionPercentage)).toEqual([0, 0]);
+    expect(emptyReport.settlements).toEqual([]);
+
+    const csv = buildMonthlyReportCsv(emptyReport, 'Workspace Kosong');
+    expect(csv).toContain('"Perubahan Persentase (%)","N/A"');
+    expect(csv).toContain('"Tidak ada pengeluaran"');
+    expect(csv).toContain('"Tidak ada aktivitas settlement pada bulan ini"');
+  });
+
+  it('handles leap-year February, negative MoM change, 12-month trends, and Asia/Jakarta midnight boundary timestamps in CSV', () => {
+    const trend12 = Array.from({ length: 12 }, (_, idx) => {
+      const date = new Date(2023, 2 + idx, 1); // 2023-03 .. 2024-02
+      const ym = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+      return {
+        year_month: ym,
+        total_expense: ym === '2024-01' ? 200_000 : ym === '2024-02' ? 50_000 : 0,
+        transaction_count: ym === '2024-01' || ym === '2024-02' ? 1 : 0,
+      };
+    });
+
+    const leapReport = validateMonthlyReportResponse(
+      makeRawReportPayload({
+        overview: {
+          year: 2024,
+          month: 2,
+          year_month: '2024-02',
+          total_expense: 50_000,
+          transaction_count: 1,
+          previous_total_expense: 200_000,
+          previous_transaction_count: 1,
+          amount_change: -150_000,
+        },
+        categories: [
+          {
+            category_id: 'cat-food',
+            category_name: 'Food & Drinks',
+            category_icon: 'utensils',
+            total_amount: 50_000,
+            transaction_count: 1,
+          },
+        ],
+        members: [
+          {
+            user_id: USER_A,
+            display_name: 'Andi',
+            role: 'owner',
+            total_paid: 50_000,
+            paid_count: 1,
+            total_share: 25_000,
+          },
+          {
+            user_id: USER_B,
+            display_name: 'Budi',
+            role: 'member',
+            total_paid: 0,
+            paid_count: 0,
+            total_share: 25_000,
+          },
+        ],
+        trend: trend12,
+        settlement_summary: {
+          active_total: 25_000,
+          active_count: 1,
+          reversed_total: 0,
+          reversed_count: 0,
+          period_end_active_total: 25_000,
+          period_end_active_count: 1,
+        },
+        settlements: [
+          {
+            id: 'settle-leap-wib',
+            from_user_id: USER_B,
+            from_display_name: 'Budi',
+            to_user_id: USER_A,
+            to_display_name: 'Andi',
+            amount: 25_000,
+            settled_at: '2024-02-29T16:30:00Z', // 29 Feb 2024 23:30 WIB (still Feb)
+            note: 'Pelunasan akhir kabisat WIB',
+            status: 'active',
+            reversed_at: null,
+            reversed_by: null,
+            reversal_reason: null,
+          },
+        ],
+      }),
+      2024,
+      2,
+      12,
+    );
+
+    expect(leapReport.overview.amountChange).toBe(-150_000);
+    expect(leapReport.overview.percentageChange).toBe(-75);
+    expect(leapReport.trend).toHaveLength(12);
+    expect(leapReport.trend[11].yearMonth).toBe('2024-02');
+    expect(leapReport.trend[11].amountChangeFromPrev).toBe(-150_000);
+    expect(leapReport.trend[11].percentageChangeFromPrev).toBe(-75);
+
+    const csv = buildMonthlyReportCsv(leapReport, 'Rumah Kita');
+    expect(csv).toContain('"2024-02"');
+    expect(csv).toContain('"29 Feb 2024, 23:30 WIB"');
+    expect(csv).toContain('"Perubahan Nominal vs Bulan Sebelumnya (IDR)",-150000');
+  });
+
+  it('rejects additional period bounds, RPC auth/permission/overflow errors, and structural payload tampering', async () => {
+    await expect(
+      fetchMonthlyReport({ spaceId: SPACE_ID, year: 1999, month: 1 }),
+    ).rejects.toMatchObject({ code: 'INVALID_PERIOD' });
+    await expect(
+      fetchMonthlyReport({ spaceId: SPACE_ID, year: 2101, month: 1 }),
+    ).rejects.toMatchObject({ code: 'INVALID_PERIOD' });
+    await expect(
+      fetchMonthlyReport({
+        spaceId: SPACE_ID,
+        year: 2026,
+        month: 1,
+        trendMonths: 3 as never,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PERIOD' });
+
+    mockRpc.mockResolvedValueOnce({
+      data: null,
+      error: { status: 401, code: 'PGRST301', message: 'JWT expired' },
+    });
+    await expect(
+      fetchMonthlyReport({ spaceId: SPACE_ID, year: 2026, month: 1 }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    mockRpc.mockResolvedValueOnce({
+      data: null,
+      error: { status: 403, code: '42501', message: 'Access denied' },
+    });
+    await expect(
+      fetchMonthlyReport({ spaceId: SPACE_ID, year: 2026, month: 1 }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    mockRpc.mockResolvedValueOnce({
+      data: null,
+      error: { message: 'Workspace must have exactly 2 active members (found 0)' },
+    });
+    await expect(
+      fetchMonthlyReport({ spaceId: SPACE_ID, year: 2026, month: 1 }),
+    ).rejects.toMatchObject({ code: 'WORKSPACE_NOT_FOUND' });
+
+    mockRpc.mockResolvedValueOnce({
+      data: null,
+      error: { code: '22003', message: 'Monthly report calculation exceeds BIGINT bounds' },
+    });
+    await expect(
+      fetchMonthlyReport({ spaceId: SPACE_ID, year: 2026, month: 1 }),
+    ).rejects.toMatchObject({ code: 'UNSAFE_AMOUNT' });
+
+    // Category sum != overview total_expense
+    expect(() =>
+      validateMonthlyReportResponse(
+        makeRawReportPayload({
+          categories: [
+            {
+              category_id: 'cat-food',
+              category_name: 'Food & Drinks',
+              category_icon: 'utensils',
+              total_amount: 50_000,
+              transaction_count: 1,
+            },
+          ],
+        }),
+        2026,
+        1,
+        6,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
+
+    // Category sum overflowing Number.MAX_SAFE_INTEGER across two categories
+    expect(() =>
+      validateMonthlyReportResponse(
+        makeRawReportPayload({
+          categories: [
+            {
+              category_id: 'cat-1',
+              category_name: 'Cat 1',
+              category_icon: 'tag',
+              total_amount: 5_000_000_000_000_000,
+              transaction_count: 1,
+            },
+            {
+              category_id: 'cat-2',
+              category_name: 'Cat 2',
+              category_icon: 'tag',
+              total_amount: 5_000_000_000_000_000,
+              transaction_count: 1,
+            },
+          ],
+        }),
+        2026,
+        1,
+        6,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'UNSAFE_AMOUNT' }));
+
+    // Tampered settlement summary mismatching rows
+    expect(() =>
+      validateMonthlyReportResponse(
+        makeRawReportPayload({
+          settlement_summary: {
+            active_total: 99_999,
+            active_count: 1,
+            reversed_total: 25_000,
+            reversed_count: 1,
+            period_end_active_total: 99_999,
+            period_end_active_count: 1,
+          },
+        }),
+        2026,
+        1,
+        6,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
+
+    // Reversed settlement missing reversal_reason
+    expect(() =>
+      validateMonthlyReportResponse(
+        makeRawReportPayload({
+          settlements: [
+            {
+              id: 'settle-active',
+              from_user_id: USER_B,
+              from_display_name: 'Budi',
+              to_user_id: USER_A,
+              to_display_name: 'Andi',
+              amount: 40_000,
+              settled_at: '2026-01-01T00:30:00+07:00',
+              note: null,
+              status: 'active',
+              reversed_at: null,
+              reversed_by: null,
+              reversal_reason: null,
+            },
+            {
+              id: 'settle-bad-rev',
+              from_user_id: USER_B,
+              from_display_name: 'Budi',
+              to_user_id: USER_A,
+              to_display_name: 'Andi',
+              amount: 25_000,
+              settled_at: '2026-01-10T12:00:00+07:00',
+              note: null,
+              status: 'reversed',
+              reversed_at: '2026-01-10T13:00:00+07:00',
+              reversed_by: USER_A,
+              reversal_reason: '   ',
+            },
+          ],
+        }),
+        2026,
+        1,
+        6,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
+  });
 });

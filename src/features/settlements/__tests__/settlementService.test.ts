@@ -485,4 +485,210 @@ describe('settlementService — Phase 4 Stage 4C', () => {
       ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
     });
   });
+
+  describe('Stage 2.5D — extended validation, RPC error mapping & MAX_SAFE_INTEGER guards', () => {
+    it('rejects wrong direction, non-member participants, invalid date, long notes, and mismatched server responses', async () => {
+      await expect(
+        createSettlement(
+          {
+            space_id: SPACE_ID,
+            from_user_id: OWNER_ID,
+            to_user_id: MEMBER_ID,
+            amount: 10_000,
+            client_request_id: 'req-dir-client',
+          },
+          { balances: makeBalances(50_000) },
+        ),
+      ).rejects.toMatchObject({ code: 'INVALID_DIRECTION' });
+
+      await expect(
+        createSettlement(
+          {
+            space_id: SPACE_ID,
+            from_user_id: MEMBER_ID,
+            to_user_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            amount: 10_000,
+            client_request_id: 'req-non-member',
+          },
+          { memberIds: [OWNER_ID, MEMBER_ID] },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      await expect(
+        createSettlement({
+          space_id: SPACE_ID,
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 10_000,
+          client_request_id: 'req-bad-date',
+          settled_at: 'not-a-valid-date',
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+
+      await expect(
+        createSettlement({
+          space_id: SPACE_ID,
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 10_000,
+          client_request_id: 'req-long-note',
+          note: 'a'.repeat(501),
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+
+      mockRpc.mockResolvedValueOnce({
+        data: makeSettlementRow({ amount: 99_999, client_request_id: 'req-mismatch' }),
+        error: null,
+      });
+      await expect(
+        createSettlement({
+          space_id: SPACE_ID,
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 10_000,
+          client_request_id: 'req-mismatch',
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+
+      expect(mockRpc).toHaveBeenCalledTimes(1);
+    });
+
+    it('maps RPC INVALID_DIRECTION, ALREADY_SETTLED, IDEMPOTENCY_CONFLICT, WORKSPACE_NOT_FOUND, and UNSAFE_AMOUNT', async () => {
+      mockRpc.mockResolvedValueOnce({
+        data: null,
+        error: { message: 'Sender must currently owe in this workspace' },
+      });
+      await expect(
+        createSettlement({
+          space_id: SPACE_ID,
+          from_user_id: OWNER_ID,
+          to_user_id: MEMBER_ID,
+          amount: 10_000,
+          client_request_id: 'req-rpc-dir',
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_DIRECTION' });
+
+      mockRpc.mockResolvedValueOnce({
+        data: null,
+        error: { message: 'Workspace is already settled with zero debt' },
+      });
+      await expect(
+        createSettlement({
+          space_id: SPACE_ID,
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 10_000,
+          client_request_id: 'req-rpc-settled',
+        }),
+      ).rejects.toMatchObject({ code: 'ALREADY_SETTLED' });
+
+      mockRpc.mockResolvedValueOnce({
+        data: null,
+        error: { message: 'Idempotency conflict on client_request_id' },
+      });
+      await expect(
+        createSettlement({
+          space_id: SPACE_ID,
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 10_000,
+          client_request_id: 'req-rpc-conflict',
+        }),
+      ).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+
+      mockRpc.mockResolvedValueOnce({
+        data: null,
+        error: { message: 'Workspace not found' },
+      });
+      await expect(
+        createSettlement({
+          space_id: SPACE_ID,
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 10_000,
+          client_request_id: 'req-rpc-ws',
+        }),
+      ).rejects.toMatchObject({ code: 'WORKSPACE_NOT_FOUND' });
+
+      mockRpc.mockResolvedValueOnce({
+        data: null,
+        error: { code: '22003', message: 'numeric value out of range' },
+      });
+      await expect(
+        createSettlement({
+          space_id: SPACE_ID,
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 10_000,
+          client_request_id: 'req-rpc-22003',
+        }),
+      ).rejects.toMatchObject({ code: 'UNSAFE_AMOUNT' });
+    });
+
+    it('accepts Number.MAX_SAFE_INTEGER in createSettlement and fetchSettlements', async () => {
+      const maxSafe = Number.MAX_SAFE_INTEGER;
+      const maxRow = makeSettlementRow({
+        id: 'settle-max',
+        amount: maxSafe,
+        client_request_id: 'req-max-safe',
+      });
+
+      mockRpc.mockResolvedValueOnce({ data: maxRow, error: null });
+      const created = await createSettlement(
+        {
+          space_id: SPACE_ID,
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: maxSafe,
+          client_request_id: 'req-max-safe',
+        },
+        { balances: makeBalances(maxSafe) },
+      );
+      expect(created.amount).toBe(maxSafe);
+
+      mockSelectChain({ data: [maxRow], error: null });
+      const list = await fetchSettlements(SPACE_ID);
+      expect(list).toHaveLength(1);
+      expect(list[0].amount).toBe(maxSafe);
+    });
+
+    it('validates reverseSettlement reason bounds and maps NOT_FOUND, UNAUTHORIZED, and inconsistent active response', async () => {
+      await expect(
+        reverseSettlement({ settlement_id: 'settle-1', reason: '   ' }),
+      ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+
+      await expect(
+        reverseSettlement({
+          settlement_id: 'settle-1',
+          reason: 'r'.repeat(501),
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+
+      expect(mockRpc).not.toHaveBeenCalled();
+
+      mockRpc.mockResolvedValueOnce({
+        data: null,
+        error: { message: 'Settlement not found' },
+      });
+      await expect(
+        reverseSettlement({ settlement_id: 'settle-missing', reason: 'Koreksi' }),
+      ).rejects.toMatchObject({ code: 'SETTLEMENT_NOT_FOUND' });
+
+      mockRpc.mockResolvedValueOnce({
+        data: null,
+        error: { status: 401, message: 'Authentication required' },
+      });
+      await expect(
+        reverseSettlement({ settlement_id: 'settle-1', reason: 'Koreksi' }),
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+      mockRpc.mockResolvedValueOnce({
+        data: makeSettlementRow({ id: 'settle-1', status: 'active' }),
+        error: null,
+      });
+      await expect(
+        reverseSettlement({ settlement_id: 'settle-1', reason: 'Koreksi' }),
+      ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+    });
+  });
 });

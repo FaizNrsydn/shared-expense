@@ -304,6 +304,11 @@ function emitSettlementRealtime(
 describe('Phase 4 Stage 4D — Settlements UI, Realtime & Cross-User Integration', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFetchWorkspaceBalance.mockReset();
+    mockFetchSettlements.mockReset();
+    mockCreateSettlement.mockReset();
+    mockReverseSettlement.mockReset();
+    mockFetchWorkspaceExpenses.mockReset();
     window.sessionStorage.clear();
     channelRegistry.length = 0;
     mockFetchWorkspaceExpenses.mockResolvedValue([]);
@@ -725,5 +730,220 @@ describe('Phase 4 Stage 4D — Settlements UI, Realtime & Cross-User Integration
     expect(screen.getByTestId('settlement-history-list')).toHaveTextContent(
       'Rp25.000',
     );
+  });
+
+  it('renders loading skeletons and empty history state cleanly once initial queries resolve', async () => {
+    let resolveBalance!: (val: WorkspaceMemberBalance[]) => void;
+    let resolveHistory!: (val: SettlementRow[]) => void;
+
+    mockFetchWorkspaceBalance.mockImplementationOnce(
+      () =>
+        new Promise<WorkspaceMemberBalance[]>((resolve) => {
+          resolveBalance = resolve;
+        }),
+    );
+    mockFetchSettlements.mockImplementationOnce(
+      () =>
+        new Promise<SettlementRow[]>((resolve) => {
+          resolveHistory = resolve;
+        }),
+    );
+
+    renderSettlementsApp('/settlements', 'B');
+
+    expect(screen.getByTestId('settlement-form-loading')).toBeInTheDocument();
+    expect(screen.getByTestId('settlement-history-loading')).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(resolveBalance).toBeTypeOf('function');
+      expect(resolveHistory).toBeTypeOf('function');
+    });
+
+    await act(async () => {
+      resolveBalance(makeBalances(50_000, 0));
+      resolveHistory([]);
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Belum ada riwayat settlement'),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByTestId('settlement-outstanding-debt'),
+    ).toBeInTheDocument();
+  });
+
+  it('displays error banners when balance or history queries fail and recovers on retry click', async () => {
+    const user = userEvent.setup();
+
+    mockFetchWorkspaceBalance
+      .mockRejectedValueOnce(new Error('Saldo server sementara gagal'))
+      .mockResolvedValueOnce(makeBalances(40_000, 0));
+    mockFetchSettlements
+      .mockRejectedValueOnce(new Error('Riwayat server timeout'))
+      .mockResolvedValueOnce([]);
+
+    renderSettlementsApp('/settlements', 'B');
+
+    const formErr = await screen.findByTestId('settlement-form-error');
+    expect(formErr).toHaveTextContent('Saldo server sementara gagal');
+    const historyErr = await screen.findByTestId('settlement-history-error');
+    expect(historyErr).toHaveTextContent('Riwayat server timeout');
+
+    await user.click(
+      within(formErr).getByRole('button', { name: /Coba Lagi/i }),
+    );
+    await user.click(
+      within(historyErr).getByRole('button', { name: /Coba Lagi/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('settlement-outstanding-debt'),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText('Belum ada riwayat settlement'),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('locks duplicate reversal submission while in-flight and shows reversal RPC error inside modal without closing', async () => {
+    const user = userEvent.setup();
+    const activeRow = makeSettlement({
+      id: 'settle-rev-lock',
+      amount: 20_000,
+    });
+
+    mockFetchWorkspaceBalance.mockResolvedValue(makeBalances(30_000, 20_000));
+    mockFetchSettlements.mockResolvedValue([activeRow]);
+
+    let rejectPending!: (err: Error) => void;
+    mockReverseSettlement.mockImplementationOnce(
+      () =>
+        new Promise<SettlementRow>((_, reject) => {
+          rejectPending = reject;
+        }),
+    );
+
+    renderSettlementsApp('/settlements', 'B');
+
+    await screen.findByTestId('settlement-item-settle-rev-lock');
+    await user.click(screen.getByRole('button', { name: /Batalkan/i }));
+
+    const dialog = screen.getByRole('dialog');
+    await user.type(
+      within(dialog).getByLabelText(/Alasan Pembatalan/i),
+      'Salah nominal transfer',
+    );
+
+    const confirmBtn = within(dialog).getByRole('button', {
+      name: /Konfirmasi Reversal/i,
+    });
+    await user.click(confirmBtn);
+    expect(confirmBtn).toBeDisabled();
+    await user.click(confirmBtn);
+    expect(mockReverseSettlement).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rejectPending(
+        new SettlementServiceError(
+          'Settlement ini sudah pernah dibatalkan sebelumnya.',
+          'ALREADY_REVERSED',
+        ),
+      );
+    });
+
+    const alert = await within(screen.getByRole('dialog')).findByRole('alert');
+    expect(alert).toHaveTextContent(
+      'Settlement ini sudah pernah dibatalkan sebelumnya.',
+    );
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('isolates settlements and debt balances across workspaces without cross-space data leakage', async () => {
+    const spaceBRow = makeSettlement({
+      id: 'settle-other-space',
+      space_id: OTHER_SPACE_ID,
+      amount: 75_000,
+      note: 'Transfer workspace B',
+    });
+
+    mockFetchWorkspaceBalance.mockImplementation(async (spaceId: string) =>
+      spaceId === OTHER_SPACE_ID ? makeBalances(75_000, 0) : makeBalances(0, 0),
+    );
+    mockFetchSettlements.mockImplementation(async (spaceId: string) =>
+      spaceId === OTHER_SPACE_ID ? [spaceBRow] : [],
+    );
+
+    const firstRender = renderSettlementsApp('/settlements', 'B', {
+      spaceId: SPACE_ID,
+    });
+    expect(
+      await screen.findByTestId('settlement-already-settled'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Belum ada riwayat settlement'),
+    ).toBeInTheDocument();
+    firstRender.unmount();
+
+    renderSettlementsApp('/settlements', 'B', { spaceId: OTHER_SPACE_ID });
+    expect(
+      await screen.findByTestId('settlement-item-settle-other-space'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Transfer workspace B')).toBeInTheDocument();
+    expect(screen.queryByTestId('settlement-already-settled')).toBeNull();
+  });
+
+  it('handles Number.MAX_SAFE_INTEGER full settlement shortcut cleanly and rejects unsafe integers above MAX_SAFE_INTEGER in UI', async () => {
+    const user = userEvent.setup();
+    const maxSafe = Number.MAX_SAFE_INTEGER;
+
+    mockFetchWorkspaceBalance.mockResolvedValue(makeBalances(maxSafe, 0));
+    mockFetchSettlements.mockResolvedValue([]);
+    mockCreateSettlement.mockImplementation(async (input) =>
+      makeSettlement({
+        id: 'settle-max-ui',
+        amount: input.amount,
+        client_request_id: input.client_request_id,
+      }),
+    );
+
+    renderSettlementsApp('/settlements', 'B');
+
+    const fullBtn = await screen.findByRole('button', {
+      name: /Lunasi Penuh/i,
+    });
+
+    const amountInput = screen.getByLabelText(/Nominal Pelunasan/i);
+    await user.type(amountInput, '9007199254740992');
+    expect(amountInput).toHaveValue('');
+
+    await user.click(
+      screen.getByRole('button', { name: /Catat Pembayaran/i }),
+    );
+    expect(
+      await screen.findByText(
+        'Nominal settlement wajib diisi dengan bilangan bulat Rupiah.',
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(fullBtn);
+    const preview = await screen.findByTestId('settlement-remaining-preview');
+    expect(preview).toHaveTextContent('Full Settlement');
+    expect(preview).toHaveTextContent('Rp0');
+
+    await user.click(
+      screen.getByRole('button', { name: /Catat Pembayaran/i }),
+    );
+    const dialog = screen.getByRole('dialog');
+    await user.click(
+      within(dialog).getByRole('button', { name: /Konfirmasi & Simpan/i }),
+    );
+
+    await waitFor(() => {
+      expect(mockCreateSettlement).toHaveBeenCalledTimes(1);
+    });
+    expect(mockCreateSettlement.mock.calls[0][0].amount).toBe(maxSafe);
   });
 });

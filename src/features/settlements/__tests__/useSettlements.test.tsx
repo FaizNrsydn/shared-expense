@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthContext, type AuthContextValue } from '@/features/auth/AuthProvider';
+import { getNetBalanceQueryKey } from '@/features/split-bill/useNetBalance';
 import type { SettlementRow } from '@/types/database';
 import {
   clearResolvedPendingSettlements,
@@ -961,6 +962,206 @@ describe('useSettlements hooks — Phase 4 Stage 4C', () => {
       const reqId1Fresh =
         mockCreateSettlement.mock.calls[3][0].client_request_id;
       expect(reqId1Fresh).not.toBe(reqId2);
+    });
+  });
+
+  describe('Stage 2.5D — server reconciliation, error recovery & storage isolation', () => {
+    it('auto-clears matching pending client_request_id in sessionStorage when useSettlements fetches confirmed server rows without affecting other spaces', async () => {
+      writePendingSettlementRecord({
+        userId: MEMBER_ID,
+        spaceId: SPACE_A,
+        actionSignature: 'sig-a',
+        clientRequestId: 'req-pending-a',
+        hadUncertainFailure: true,
+      });
+      writePendingSettlementRecord({
+        userId: MEMBER_ID,
+        spaceId: SPACE_B,
+        actionSignature: 'sig-b',
+        clientRequestId: 'req-pending-b',
+        hadUncertainFailure: true,
+      });
+
+      mockFetchSettlements.mockResolvedValueOnce([
+        makeSettlementRow({
+          id: 's-confirmed-a',
+          space_id: SPACE_A,
+          client_request_id: 'req-pending-a',
+        }),
+      ]);
+
+      const client = createTestClient();
+      const { result } = renderHook(() => useSettlements(SPACE_A), {
+        wrapper: createWrapper(client, MEMBER_ID),
+      });
+
+      await waitFor(() => {
+        expect(result.current.isSuccess).toBe(true);
+      });
+
+      expect(readPendingSettlementRecord(MEMBER_ID, SPACE_A)).toBeNull();
+      expect(readPendingSettlementRecord(MEMBER_ID, SPACE_B)?.clientRequestId).toBe(
+        'req-pending-b',
+      );
+    });
+
+    it('falls back safely to createSettlement with the same persisted client_request_id if fetchSettlements throws during reconciliation', async () => {
+      mockCreateSettlement.mockRejectedValueOnce(
+        new SettlementServiceError('Network lost', 'NETWORK_ERROR'),
+      );
+
+      const client = createTestClient();
+      const { result } = renderHook(() => useCreateSettlement(SPACE_A), {
+        wrapper: createWrapper(client, MEMBER_ID),
+      });
+
+      await act(async () => {
+        await expect(
+          result.current.mutateAsync({
+            from_user_id: MEMBER_ID,
+            to_user_id: OWNER_ID,
+            amount: 25_000,
+            note: 'Fallback test',
+          }),
+        ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+      });
+
+      const savedId = readPendingSettlementRecord(
+        MEMBER_ID,
+        SPACE_A,
+      )?.clientRequestId;
+      expect(savedId).toBeTruthy();
+
+      mockFetchSettlements.mockRejectedValueOnce(
+        new SettlementServiceError('Temporary read failure', 'NETWORK_ERROR'),
+      );
+      mockCreateSettlement.mockResolvedValueOnce(
+        makeSettlementRow({
+          id: 's-recovered',
+          amount: 25_000,
+          client_request_id: savedId!,
+        }),
+      );
+
+      await act(async () => {
+        const res = await result.current.mutateAsync({
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 25_000,
+          note: 'Fallback test',
+        });
+        expect(res.id).toBe('s-recovered');
+      });
+
+      expect(mockFetchSettlements).toHaveBeenCalledTimes(1);
+      expect(mockCreateSettlement).toHaveBeenCalledTimes(2);
+      expect(mockCreateSettlement.mock.calls[1][0].client_request_id).toBe(savedId);
+      expect(readPendingSettlementRecord(MEMBER_ID, SPACE_A)).toBeNull();
+      expect(result.current.wasIdempotentRetry).toBe(false);
+    });
+
+    it('detects IDEMPOTENCY_CONFLICT during reconciliation when matching client_request_id has a mismatched server payload and clears stale pending storage', async () => {
+      writePendingSettlementRecord({
+        userId: MEMBER_ID,
+        spaceId: SPACE_A,
+        actionSignature: JSON.stringify([
+          SPACE_A,
+          MEMBER_ID,
+          OWNER_ID,
+          30_000,
+          null,
+          null,
+        ]),
+        clientRequestId: 'explicit-conflict-req',
+        hadUncertainFailure: true,
+      });
+
+      const client = createTestClient();
+      const { result } = renderHook(() => useCreateSettlement(SPACE_A), {
+        wrapper: createWrapper(client, MEMBER_ID),
+      });
+
+      mockFetchSettlements.mockResolvedValueOnce([
+        makeSettlementRow({
+          id: 's-conflict',
+          space_id: SPACE_A,
+          from_user_id: MEMBER_ID,
+          to_user_id: OWNER_ID,
+          amount: 99_000,
+          client_request_id: 'explicit-conflict-req',
+        }),
+      ]);
+
+      await act(async () => {
+        await expect(
+          result.current.mutateAsync({
+            from_user_id: MEMBER_ID,
+            to_user_id: OWNER_ID,
+            amount: 30_000,
+          }),
+        ).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+      });
+
+      expect(mockFetchSettlements).toHaveBeenCalledTimes(1);
+      expect(mockCreateSettlement).not.toHaveBeenCalled();
+      expect(readPendingSettlementRecord(MEMBER_ID, SPACE_A)).toBeNull();
+    });
+
+    it('surfaces reverseSettlement failure without falsely clearing queries and invalidates all related queries on reversal success', async () => {
+      const client = createTestClient();
+      const invalidateSpy = vi.spyOn(client, 'invalidateQueries');
+
+      const { result } = renderHook(() => useReverseSettlement(SPACE_A), {
+        wrapper: createWrapper(client, OWNER_ID),
+      });
+
+      mockReverseSettlement.mockRejectedValueOnce(
+        new SettlementServiceError(
+          'Settlement ini sudah pernah dibatalkan sebelumnya.',
+          'ALREADY_REVERSED',
+        ),
+      );
+
+      await act(async () => {
+        await expect(
+          result.current.mutateAsync({
+            settlement_id: 'settle-1',
+            reason: 'Duplikat',
+          }),
+        ).rejects.toMatchObject({ code: 'ALREADY_REVERSED' });
+      });
+
+      expect(invalidateSpy).not.toHaveBeenCalled();
+
+      mockReverseSettlement.mockResolvedValueOnce(
+        makeSettlementRow({
+          id: 'settle-1',
+          status: 'reversed',
+          reversed_at: '2026-12-03T10:00:00.000Z',
+          reversed_by: OWNER_ID,
+          reversal_reason: 'Duplikat',
+        }),
+      );
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          settlement_id: 'settle-1',
+          reason: 'Duplikat',
+        });
+      });
+
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: getSettlementsQueryKey(SPACE_A),
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: getActiveSettlementCountQueryKey(SPACE_A),
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: getNetBalanceQueryKey(SPACE_A),
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ['reports'],
+      });
     });
   });
 });
