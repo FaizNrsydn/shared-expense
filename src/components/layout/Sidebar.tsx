@@ -8,8 +8,8 @@ import {
   Settings,
   LogOut,
   Users,
-  Wallet,
 } from 'lucide-react';
+import brandIcon from '@/assets/brand-icon.png';
 import type { WorkspaceContextData } from '@/types/domain';
 
 interface SidebarProps {
@@ -35,9 +35,11 @@ export function Sidebar({
   return (
     <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-[#111821] border-r border-[#263241]">
       <div className="flex h-16 items-center gap-2.5 px-5 border-b border-[#263241]">
-        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#22C58B]/15 border border-[#22C58B]/30 text-[#22C58B]">
-          <Wallet className="h-5 w-5" />
-        </div>
+        <img
+          src={brandIcon}
+          alt="Shared Expense"
+          className="h-9 w-9 shrink-0 rounded-xl border border-[#22C58B]/30 object-cover"
+        />
         <div className="min-w-0">
           <p className="text-sm font-semibold text-[#F3F6FA] truncate">
             Shared Expense

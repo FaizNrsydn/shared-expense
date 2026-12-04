@@ -3,7 +3,8 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Wallet, AlertCircle, MailCheck } from 'lucide-react';
+import { AlertCircle, MailCheck } from 'lucide-react';
+import brandIcon from '@/assets/brand-icon.png';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { getSafeRedirectPath } from '@/utils/navigation';
 import { Button } from '@/components/ui/Button';
@@ -118,9 +119,11 @@ export function RegisterPage() {
     <div className="min-h-screen bg-[#0B0F14] flex items-center justify-center px-4 py-10">
       <div className="w-full max-w-md space-y-6">
         <div className="flex flex-col items-center text-center space-y-2">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#22C58B]/15 border border-[#22C58B]/30 text-[#22C58B]">
-            <Wallet className="h-6 w-6" />
-          </div>
+          <img
+            src={brandIcon}
+            alt="Shared Expense"
+            className="h-12 w-12 rounded-2xl border border-[#22C58B]/30 object-cover"
+          />
           <h1 className="text-2xl font-semibold text-[#F3F6FA]">
             Buat Akun Baru
           </h1>
