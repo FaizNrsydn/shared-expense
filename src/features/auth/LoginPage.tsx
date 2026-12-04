@@ -4,7 +4,6 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { AlertCircle } from 'lucide-react';
-import brandIcon from '@/assets/brand-icon.png';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { getSafeRedirectPath } from '@/utils/navigation';
 import { Button } from '@/components/ui/Button';
@@ -66,7 +65,7 @@ export function LoginPage() {
       <div className="w-full max-w-md space-y-6">
         <div className="flex flex-col items-center text-center space-y-2">
           <img
-            src={brandIcon}
+            src="/favicon.png"
             alt="Shared Expense"
             className="h-12 w-12 rounded-2xl border border-[#22C58B]/30 object-cover"
           />

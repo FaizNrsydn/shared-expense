@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import brandIcon from '@/assets/brand-icon.png';
 
 interface TopbarProps {
   title: string;
@@ -20,7 +19,7 @@ export function Topbar({
         <div className="min-w-0">
           <div className="flex items-center gap-2 lg:hidden mb-0.5">
             <img
-              src={brandIcon}
+              src="/favicon.png"
               alt="Shared Expense"
               className="h-4 w-4 shrink-0 rounded border border-[#22C58B]/30 object-cover"
             />
